@@ -1,0 +1,8 @@
+# Normalise line endings so Windows and CI checkouts agree.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.webp binary

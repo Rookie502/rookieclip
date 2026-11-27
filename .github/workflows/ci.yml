@@ -16,7 +16,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -34,23 +34,29 @@ jobs:
 
   rustfmt:
     name: rustfmt
-    # Advisory for now: the project is bootstrapped from an environment without
-    # a local Rust toolchain, so formatting is fixed up on the first CI run
-    # rather than blocking it. Flip this to blocking once `cargo fmt` has been
-    # run locally at least once.
-    continue-on-error: true
     runs-on: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
 
+      # The diff is surfaced as a check annotation so it can be read without
+      # downloading the job log (which needs repository admin rights).
       - name: Check formatting
-        run: cargo fmt --all -- --check
+        shell: pwsh
+        run: |
+          $diff = (cargo fmt --all -- --check 2>&1 | Out-String)
+          if ($LASTEXITCODE -eq 0) {
+            exit 0
+          }
+          Write-Host $diff
+          $escaped = $diff -replace '%', '%25' -replace "`r", '%0D' -replace "`n", '%0A'
+          Write-Host "::error title=rustfmt-diff::$escaped"
+          exit 1
 
   build:
     name: build (windows x64)
@@ -58,7 +64,7 @@ jobs:
     needs: lint-and-test
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -70,7 +76,7 @@ jobs:
         run: cargo build --workspace --release
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: rookieclip-daemon-windows-x64
           path: target/release/rookieclip-daemon.exe
@@ -81,7 +87,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

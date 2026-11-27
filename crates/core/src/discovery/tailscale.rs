@@ -70,7 +70,10 @@ pub struct Node {
 impl Node {
     /// The first IPv4 address in `TailscaleIPs`, if the node has one.
     pub fn ipv4(&self) -> Option<Ipv4Addr> {
-        self.tailscale_ips.iter().filter_map(|addr| addr.parse::<Ipv4Addr>().ok()).next()
+        self.tailscale_ips
+            .iter()
+            .filter_map(|addr| addr.parse::<Ipv4Addr>().ok())
+            .next()
     }
 }
 
@@ -191,7 +194,11 @@ mod tests {
         let status = parse(SAMPLE);
         let peers = status.online_peers();
 
-        assert_eq!(peers.len(), 1, "only online peers with an IPv4 address count");
+        assert_eq!(
+            peers.len(),
+            1,
+            "only online peers with an IPv4 address count"
+        );
         assert_eq!(peers[0].host_name, "laptop");
         assert_eq!(peers[0].node_key, "nodekey:aaa");
         assert_eq!(peers[0].ipv4.to_string(), "100.101.102.104");

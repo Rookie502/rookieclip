@@ -1,0 +1,18 @@
+[package]
+name = "rookieclip-daemon"
+description = "Headless host for the RookieClip core: diagnostics today, background service later."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "rookieclip-daemon"
+path = "src/main.rs"
+
+[dependencies]
+rookieclip-core = { path = "../core" }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

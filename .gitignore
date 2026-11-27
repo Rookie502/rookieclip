@@ -1,0 +1,31 @@
+# Rust build output
+/target/
+**/target/
+
+# Local research material: third-party code kept only for reading.
+# It must never be committed (see docs/adr/0003-license-hygiene.md).
+/_research/
+
+# Editor / IDE
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+
+# OS noise
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Logs and crash dumps
+*.log
+*.dmp
+/logs/
+
+# Local environment
+.env
+.env.local
+
+# Frontend
+node_modules/
+ui/dist/

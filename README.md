@@ -53,6 +53,7 @@ CI 在 Windows 上执行 `fmt` / `clippy` / `test` / `release build`，产物为
 
 ## 文档
 
+- [开发交接文档](docs/HANDOVER.md) ← 新接手请先读这份
 - [架构设计](docs/architecture.md)
 - [ADR-0001 进程与线程模型](docs/adr/0001-architecture.md)
 - [ADR-0002 传输层：Tailscale 优先](docs/adr/0002-transport.md)

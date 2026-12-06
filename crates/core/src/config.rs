@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use crate::image_clip::MAX_IMAGE_BYTES;
+
 /// The TCP port RookieClip listens on.
 ///
 /// The port is only reachable over Tailscale (or a user-pinned LAN address),
@@ -33,7 +35,7 @@ impl Default for Settings {
             max_history_entries: 200,
             max_history_bytes: 512 * 1024 * 1024,
             retention: Duration::from_secs(30 * 24 * 60 * 60),
-            max_image_bytes: 20 * 1024 * 1024,
+            max_image_bytes: MAX_IMAGE_BYTES as u64,
             quick_panel_hotkey: String::from("Alt+V"),
         }
     }

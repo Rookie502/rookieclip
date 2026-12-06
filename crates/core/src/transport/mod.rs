@@ -1,0 +1,536 @@
+//! Paired point-to-point clipboard transport. Discovery supplies routes, while
+//! mutual TLS proves the application identities on those routes.
+
+#[cfg(windows)]
+mod dpapi;
+mod files;
+mod tls;
+
+use std::io::{self, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use ring::hmac;
+use ring::rand::{SecureRandom, SystemRandom};
+use rustls::ServerConfig;
+use spake2::{Ed25519Group, Identity as PakeIdentity, Password, Spake2};
+
+use crate::file_drop::FileDrop;
+use crate::image_clip::{ClipboardImage, MAX_IMAGE_BYTES};
+use crate::model::ClipboardContent;
+use crate::{Error, Result};
+
+pub use files::FileCache;
+pub use tls::Identity;
+use tls::Protocol;
+
+pub type Fingerprint = [u8; 32];
+pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
+const IO_TIMEOUT: Duration = Duration::from_secs(5);
+const IMAGE_IO_TIMEOUT: Duration = Duration::from_secs(30);
+const PAIR_TIMEOUT: Duration = Duration::from_secs(120);
+const ACCEPTED: [u8; 1] = [1];
+
+#[cfg(windows)]
+pub fn load_identity(history: &crate::storage::History) -> Result<Identity> {
+    use crate::storage::StoredIdentity;
+
+    if history.transport_identity()?.is_none() {
+        let (certificate, key) = Identity::generate()?;
+        let protected_key = dpapi::protect(&key)?;
+        history.save_transport_identity(&StoredIdentity {
+            certificate,
+            protected_key,
+        })?;
+    }
+    let stored = history
+        .transport_identity()?
+        .ok_or_else(|| protocol_error("local TLS identity was not saved"))?;
+    Identity::from_der(stored.certificate, dpapi::unprotect(&stored.protected_key)?)
+}
+
+/// Generates a one-use six-digit password for a pairing listener.
+pub fn pairing_code() -> Result<String> {
+    let rng = SystemRandom::new();
+    loop {
+        let mut bytes = [0; 4];
+        rng.fill(&mut bytes)
+            .map_err(|_| protocol_error("system randomness unavailable"))?;
+        let value = u32::from_le_bytes(bytes);
+        if value < u32::MAX - u32::MAX % 1_000_000 {
+            return Ok(format!("{:06}", value % 1_000_000));
+        }
+    }
+}
+
+/// Accepts one pairing session from the selected Tailscale address.
+pub fn pair_host(
+    listener: TcpListener,
+    expected: Ipv4Addr,
+    identity: &Identity,
+    code: &str,
+    confirm: impl FnOnce(&str) -> Result<bool>,
+) -> Result<Fingerprint> {
+    let config = tls::server_config(identity, None)?;
+    let socket = accept_pairing(&listener, expected)?;
+    let session = tls::server(socket, config)?;
+    pair(session, true, code, confirm)
+}
+
+pub fn pair_join(
+    endpoint: SocketAddr,
+    identity: &Identity,
+    code: &str,
+    confirm: impl FnOnce(&str) -> Result<bool>,
+) -> Result<Fingerprint> {
+    if !valid_code(code) {
+        return Err(protocol_error("enter a six-digit pairing code"));
+    }
+    let socket = TcpStream::connect_timeout(&endpoint, IO_TIMEOUT)?;
+    let session = tls::client(socket, identity, None, Protocol::Pair)?;
+    pair(session, false, code, confirm)
+}
+
+fn accept_pairing(listener: &TcpListener, expected: Ipv4Addr) -> Result<TcpStream> {
+    let deadline = Instant::now() + PAIR_TIMEOUT;
+    listener.set_nonblocking(true)?;
+    while Instant::now() < deadline {
+        match listener.accept() {
+            Ok((socket, remote)) if remote.ip() == IpAddr::V4(expected) => {
+                socket.set_nonblocking(false)?;
+                return Ok(socket);
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::TimedOut, "pairing invitation expired").into())
+}
+
+fn valid_code(code: &str) -> bool {
+    code.len() == 6 && code.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn pair(
+    mut session: tls::Session,
+    host: bool,
+    code: &str,
+    confirm: impl FnOnce(&str) -> Result<bool>,
+) -> Result<Fingerprint> {
+    if !valid_code(code) {
+        return Err(protocol_error("invalid pairing code"));
+    }
+    let binding = session.channel_binding()?;
+    let password = Password::new(code.as_bytes());
+    let a = PakeIdentity::new(b"RookieClip M2 host");
+    let b = PakeIdentity::new(b"RookieClip M2 joining peer");
+    let (state, share) = if host {
+        Spake2::<Ed25519Group>::start_a(&password, &a, &b)
+    } else {
+        Spake2::<Ed25519Group>::start_b(&password, &a, &b)
+    };
+    session.write_all(&share)?;
+    session.flush()?;
+    let mut theirs = vec![0; share.len()];
+    session.read_exact(&mut theirs)?;
+    let secret = state
+        .finish(&theirs)
+        .map_err(|_| protocol_error("invalid pairing exchange"))?;
+    let key = hmac::Key::new(hmac::HMAC_SHA256, &secret);
+
+    // Role-separated confirmations bind the password exchange to this TLS
+    // session. A relay between two TLS sessions cannot reuse either proof.
+    let mut proof = [0_u8; 33];
+    proof[..32].copy_from_slice(&binding);
+    proof[32] = if host { b'A' } else { b'B' };
+    session.write_all(hmac::sign(&key, &proof).as_ref())?;
+    session.flush()?;
+    let mut tag = [0; 32];
+    session.read_exact(&mut tag)?;
+    proof[32] = if host { b'B' } else { b'A' };
+    hmac::verify(&key, &proof, &tag)
+        .map_err(|_| protocol_error("pairing codes or TLS sessions did not match"))?;
+
+    proof[32] = b'S';
+    let check = hmac::sign(&key, &proof);
+    let number = u32::from_be_bytes(check.as_ref()[..4].try_into().unwrap()) % 1_000_000;
+    session.set_deadline(PAIR_TIMEOUT);
+    let confirmed = confirm(&format!("{number:06}"))?;
+    session.write_all(&[u8::from(confirmed)])?;
+    session.flush()?;
+    let mut response = [0];
+    session.read_exact(&mut response)?;
+    if !confirmed || response != ACCEPTED {
+        return Err(protocol_error("pairing was not confirmed on both devices"));
+    }
+    session.peer()
+}
+
+/// A payload allowed on the paired clipboard connection.
+pub enum ClipboardPayload {
+    Text(String),
+    Image(ClipboardImage),
+    Files(FileDrop),
+}
+
+impl ClipboardPayload {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Text(_) => "text",
+            Self::Image(_) => "image",
+            Self::Files(_) => "files",
+        }
+    }
+
+    pub fn into_content(self) -> ClipboardContent {
+        match self {
+            Self::Text(text) => ClipboardContent::plain(text),
+            Self::Image(image) => ClipboardContent::picture(image),
+            Self::Files(files) => ClipboardContent::file_drop(files),
+        }
+    }
+}
+
+/// An authenticated listener for clipboard data. No pairing mode is
+/// available on this listener.
+pub struct ClipboardReceiver {
+    config: Arc<ServerConfig>,
+    files: Option<FileCache>,
+}
+
+impl ClipboardReceiver {
+    pub fn new(identity: &Identity, pinned: Vec<Fingerprint>) -> Result<Self> {
+        Ok(Self {
+            config: tls::server_config(identity, Some(pinned))?,
+            files: None,
+        })
+    }
+
+    pub fn with_file_cache(mut self, cache: FileCache) -> Self {
+        self.files = Some(cache);
+        self
+    }
+
+    pub fn receive(
+        &self,
+        socket: TcpStream,
+        accept: impl FnOnce(Fingerprint, ClipboardPayload) -> Result<()>,
+    ) -> Result<()> {
+        let mut session = tls::server(socket, Arc::clone(&self.config))?;
+        let protocol = session.protocol()?;
+        let peer = session.peer()?;
+        if protocol == Protocol::Files {
+            let cache = self
+                .files
+                .as_ref()
+                .ok_or_else(|| protocol_error("file transfers are unavailable on this listener"))?;
+            check_origin(&mut session, peer)?;
+            let files = cache.receive(&mut session)?;
+            accept(peer, ClipboardPayload::Files(files.drop.clone()))?;
+            files.retain();
+            return acknowledge(&mut session);
+        }
+        let limit = match protocol {
+            Protocol::Text => MAX_TEXT_BYTES,
+            Protocol::Image => {
+                session.set_deadline(IMAGE_IO_TIMEOUT);
+                MAX_IMAGE_BYTES
+            }
+            Protocol::Pair => {
+                return Err(protocol_error(
+                    "pairing is unavailable on the clipboard listener",
+                ))
+            }
+            Protocol::Files => unreachable!("file frames are handled before the inline payloads"),
+        };
+        let mut size = [0; 4];
+        session.read_exact(&mut size)?;
+        let size = u32::from_be_bytes(size) as usize;
+        if !(peer.len()..=peer.len() + limit).contains(&size) {
+            return Err(protocol_error("invalid clipboard frame length"));
+        }
+        check_origin(&mut session, peer)?;
+        let mut bytes = vec![0; size - peer.len()];
+        session.read_exact(&mut bytes)?;
+        let payload = match protocol {
+            Protocol::Text => {
+                let text = String::from_utf8(bytes).map_err(io::Error::other)?;
+                validate_text(&text)?;
+                ClipboardPayload::Text(text)
+            }
+            Protocol::Image => ClipboardPayload::Image(ClipboardImage::from_png(bytes)?),
+            Protocol::Pair => unreachable!("pairing protocol was rejected"),
+            Protocol::Files => unreachable!("file frames are handled before the inline payloads"),
+        };
+        accept(peer, payload)?;
+        acknowledge(&mut session)
+    }
+}
+
+pub fn send_clipboard(
+    endpoint: SocketAddr,
+    identity: &Identity,
+    pinned: Fingerprint,
+    payload: &ClipboardPayload,
+) -> Result<()> {
+    let file_plan = match payload {
+        ClipboardPayload::Files(files) => Some(files::OutgoingFiles::prepare(files)?),
+        _ => None,
+    };
+    let (protocol, bytes) = match payload {
+        ClipboardPayload::Text(text) => {
+            validate_text(text)?;
+            (Protocol::Text, text.as_bytes())
+        }
+        ClipboardPayload::Image(image) => (Protocol::Image, image.png()),
+        ClipboardPayload::Files(_) => (Protocol::Files, &[][..]),
+    };
+    let socket = TcpStream::connect_timeout(&endpoint, IO_TIMEOUT)?;
+    let mut session = tls::client(socket, identity, Some(pinned), protocol)?;
+    if protocol == Protocol::Image {
+        session.set_deadline(IMAGE_IO_TIMEOUT);
+    }
+    let origin = identity.fingerprint();
+    if let Some(plan) = file_plan {
+        session.write_all(&origin)?;
+        plan.send(&mut session)?;
+    } else {
+        let length = (origin.len() + bytes.len()) as u32;
+        session.write_all(&length.to_be_bytes())?;
+        session.write_all(&origin)?;
+        session.write_all(bytes)?;
+        session.flush()?;
+    }
+    let mut accepted = [0];
+    session.read_exact(&mut accepted)?;
+    if accepted != ACCEPTED {
+        return Err(protocol_error("peer rejected the clipboard frame"));
+    }
+    Ok(())
+}
+
+fn check_origin(session: &mut tls::Session, peer: Fingerprint) -> Result<()> {
+    let mut origin = [0; 32];
+    session.read_exact(&mut origin)?;
+    if origin != peer {
+        return Err(protocol_error(
+            "clipboard origin does not match the authenticated peer",
+        ));
+    }
+    Ok(())
+}
+
+fn acknowledge(session: &mut tls::Session) -> Result<()> {
+    session.write_all(&ACCEPTED)?;
+    session.flush()?;
+    Ok(())
+}
+
+fn validate_text(text: &str) -> Result<()> {
+    if text.len() > MAX_TEXT_BYTES || text.contains('\0') {
+        return Err(protocol_error(
+            "clipboard text exceeds the limit or contains a NUL",
+        ));
+    }
+    Ok(())
+}
+
+fn protocol_error(message: &'static str) -> Error {
+    io::Error::new(io::ErrorKind::InvalidData, message).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn identity() -> Result<Identity> {
+        let (cert, key) = Identity::generate()?;
+        Identity::from_der(cert, key)
+    }
+
+    #[test]
+    fn pairing_authenticates_the_channel_and_requires_confirmation() -> Result<()> {
+        for (join_code, approved) in [("123456", true), ("123457", true), ("123456", false)] {
+            let host = identity()?;
+            let join = identity()?;
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+            let endpoint = listener.local_addr()?;
+            let (check, observed) = std::sync::mpsc::sync_channel(1);
+            let host_pin = host.fingerprint();
+            let worker = thread::spawn(move || {
+                pair_host(listener, Ipv4Addr::LOCALHOST, &host, "123456", |sas| {
+                    check.try_send(sas.to_owned()).unwrap();
+                    Ok(true)
+                })
+            });
+            let result = pair_join(endpoint, &join, join_code, |sas| {
+                assert_eq!(observed.recv_timeout(IO_TIMEOUT).unwrap(), sas);
+                Ok(approved)
+            });
+            let result_host = worker.join().unwrap();
+            if join_code == "123456" && approved {
+                assert_eq!(result?, host_pin);
+                assert_eq!(result_host?, join.fingerprint());
+            } else {
+                assert!(result.is_err());
+                assert!(result_host.is_err());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn text_requires_mutual_pins() -> Result<()> {
+        let a = identity()?;
+        let b = identity()?;
+        let outsider = identity()?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let address = listener.local_addr()?;
+        let a_pin = a.fingerprint();
+        let b_pin = b.fingerprint();
+        let text = "双向剪贴板🙂\r\n第二行";
+        let payload = ClipboardPayload::Text(text.into());
+        let worker = thread::spawn(move || -> Result<()> {
+            let listener_config = ClipboardReceiver::new(&b, vec![a_pin])?;
+            for _ in 0..2 {
+                assert!(listener_config
+                    .receive(listener.accept()?.0, |_, _| {
+                        panic!("an unpinned connection reached the application")
+                    })
+                    .is_err());
+            }
+            listener_config.receive(listener.accept()?.0, |origin, received| {
+                assert_eq!(origin, a_pin);
+                assert_eq!(received.into_content().text, text);
+                Ok(())
+            })
+        });
+        assert!(send_clipboard(address, &outsider, b_pin, &payload).is_err());
+        assert!(send_clipboard(address, &a, [0; 32], &payload).is_err());
+        send_clipboard(address, &a, b_pin, &payload)?;
+        worker.join().unwrap()
+    }
+
+    #[test]
+    fn image_uses_existing_pins_and_rejects_invalid_png() -> Result<()> {
+        let a = identity()?;
+        let b = identity()?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let endpoint = listener.local_addr()?;
+        let a_pin = a.fingerprint();
+        let b_pin = b.fingerprint();
+        let image = crate::image_clip::sample_image()?;
+        let expected_hash = image.hash();
+        let worker = thread::spawn(move || -> Result<()> {
+            let receiver = ClipboardReceiver::new(&b, vec![a_pin])?;
+            assert!(receiver
+                .receive(listener.accept()?.0, |_, _| {
+                    panic!("invalid PNG reached the clipboard handler")
+                })
+                .is_err());
+            receiver.receive(listener.accept()?.0, |origin, payload| {
+                assert_eq!(origin, a_pin);
+                let ClipboardPayload::Image(received) = payload else {
+                    panic!("expected image frame")
+                };
+                assert_eq!(received.hash(), expected_hash);
+                assert_eq!(received.dimensions().width, 1);
+                Ok(())
+            })
+        });
+        {
+            let socket = TcpStream::connect_timeout(&endpoint, IO_TIMEOUT)?;
+            let mut invalid = tls::client(socket, &a, Some(b_pin), Protocol::Image)?;
+            invalid.write_all(&35_u32.to_be_bytes())?;
+            invalid.write_all(&a_pin)?;
+            invalid.write_all(b"bad")?;
+            invalid.flush()?;
+        }
+        send_clipboard(endpoint, &a, b_pin, &ClipboardPayload::Image(image))?;
+        worker.join().unwrap()
+    }
+
+    #[test]
+    fn authenticated_file_drop_rejects_bad_chunks_and_publishes_complete_files() -> Result<()> {
+        use std::fs;
+        use std::time::SystemTime;
+
+        struct Temporary(std::path::PathBuf);
+        impl Drop for Temporary {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let a = identity()?;
+        let b = identity()?;
+        let a_pin = a.fingerprint();
+        let b_pin = b.fingerprint();
+        let suffix = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let scope = Temporary(std::env::temp_dir().join(format!("rookieclip-file-test-{suffix}")));
+        let cache = FileCache::for_database(&scope.0.join("history.sqlite3"))?;
+        let files = scope.0.join("多个文件");
+        fs::create_dir_all(files.join("empty"))?;
+        let content = vec![0xa9; 1024 * 1024 + 17];
+        fs::write(files.join("原始内容.bin"), &content)?;
+        fs::write(scope.0.join("zero.bin"), [])?;
+        let source = FileDrop::new(vec![files, scope.0.join("zero.bin")]).unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let endpoint = listener.local_addr()?;
+        let worker_cache = cache.clone();
+        let worker = thread::spawn(move || -> Result<FileDrop> {
+            let receiver = ClipboardReceiver::new(&b, vec![a_pin])?.with_file_cache(worker_cache);
+            assert!(receiver
+                .receive(listener.accept()?.0, |_, _| {
+                    panic!("corrupt file drop reached the clipboard")
+                })
+                .is_err());
+            let mut received = None;
+            receiver.receive(listener.accept()?.0, |origin, payload| {
+                assert_eq!(origin, a_pin);
+                let ClipboardPayload::Files(drop) = payload else {
+                    panic!("expected file drop")
+                };
+                assert!(drop.paths()[0].join("原始内容.bin").is_file());
+                received = Some(drop);
+                Ok(())
+            })?;
+            Ok(received.unwrap())
+        });
+
+        {
+            let socket = TcpStream::connect_timeout(&endpoint, IO_TIMEOUT)?;
+            let mut bad = tls::client(socket, &a, Some(b_pin), Protocol::Files)?;
+            let manifest = br#"[{"relative":["corrupt.bin"],"size":3,"modified_ms":null}]"#;
+            bad.write_all(&a_pin)?;
+            bad.write_all(&(manifest.len() as u32).to_be_bytes())?;
+            bad.write_all(manifest)?;
+            bad.flush()?;
+            let mut agreed = [0];
+            bad.read_exact(&mut agreed)?;
+            assert_eq!(agreed, ACCEPTED);
+            bad.write_all(&[0; 32])?;
+            bad.write_all(b"bad")?;
+            bad.flush()?;
+        }
+        send_clipboard(endpoint, &a, b_pin, &ClipboardPayload::Files(source))?;
+        let drop = worker.join().unwrap()?;
+        assert!(cache.contains(&drop));
+        assert!(drop.paths()[0].join("empty").is_dir());
+        assert_eq!(fs::read(drop.paths()[0].join("原始内容.bin"))?, content);
+        assert_eq!(fs::metadata(&drop.paths()[1])?.len(), 0);
+        assert_eq!(
+            fs::read_dir(scope.0.join("history.sqlite3.files"))?.count(),
+            1
+        );
+        Ok(())
+    }
+}

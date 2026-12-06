@@ -3,12 +3,12 @@ resolver = "2"
 members = ["crates/core", "crates/daemon"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.89"
 license = "MIT"
 authors = ["RookieClip contributors"]
-repository = "https://github.com/tj2151012/rookieclip"
+repository = "https://github.com/Rookie502/rookieclip"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

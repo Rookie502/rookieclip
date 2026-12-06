@@ -1,0 +1,375 @@
+use std::io;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use windows::core::w;
+use windows::Win32::Foundation::{
+    GlobalFree, CLIPBRD_E_CANT_OPEN, DV_E_CLIPFORMAT, DV_E_FORMATETC, DV_E_TYMED, HANDLE, HGLOBAL,
+    HWND,
+};
+use windows::Win32::System::Com::{
+    IDataObject, DVASPECT_CONTENT, FORMATETC, STGMEDIUM, TYMED_HGLOBAL,
+};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardOwner, GetClipboardSequenceNumber, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
+};
+use windows::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
+};
+use windows::Win32::System::Ole::{
+    OleGetClipboard, OleInitialize, OleUninitialize, ReleaseStgMedium, CF_DIB, CF_DIBV5, CF_HDROP,
+    CF_UNICODETEXT,
+};
+use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+
+use crate::image_clip::ClipboardImage;
+use crate::model::ClipboardContent;
+use crate::{Error, Result};
+
+use super::{hdrop, html, message_window};
+
+const RETRY_BUDGET: Duration = Duration::from_millis(1500);
+const MARKER_SIZE: usize = 72;
+
+/// An OLE apartment, initialized and released on the reader thread.
+pub(super) struct Ole;
+
+impl Ole {
+    pub(super) fn initialize() -> Result<Self> {
+        unsafe { OleInitialize(None)? };
+        Ok(Self)
+    }
+}
+
+impl Drop for Ole {
+    fn drop(&mut self) {
+        unsafe { OleUninitialize() };
+    }
+}
+
+pub(super) struct Formats {
+    html: u16,
+    png: u16,
+    source: u16,
+    drop_effect: u16,
+}
+
+impl Formats {
+    pub(super) fn register() -> Result<Self> {
+        let html = unsafe { RegisterClipboardFormatW(w!("HTML Format")) };
+        if html == 0 {
+            return Err(windows::core::Error::from_thread().into());
+        }
+        let source = unsafe { RegisterClipboardFormatW(w!("RookieClip.Source")) };
+        if source == 0 {
+            return Err(windows::core::Error::from_thread().into());
+        }
+        let png = unsafe { RegisterClipboardFormatW(w!("PNG")) };
+        if png == 0 {
+            return Err(windows::core::Error::from_thread().into());
+        }
+        let drop_effect = unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) };
+        if drop_effect == 0 {
+            return Err(windows::core::Error::from_thread().into());
+        }
+        Ok(Self {
+            html: html as u16,
+            png: png as u16,
+            source: source as u16,
+            drop_effect: drop_effect as u16,
+        })
+    }
+}
+
+pub(super) fn sequence() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+pub(super) fn read(formats: &Formats, source: &[u8; 32]) -> Result<Option<ClipboardContent>> {
+    retry(|| read_once(formats, source), clipboard_locked)
+}
+
+fn clipboard_locked(error: &Error) -> bool {
+    matches!(error, Error::Windows(err) if err.code() == CLIPBRD_E_CANT_OPEN)
+}
+
+fn read_once(formats: &Formats, source: &[u8; 32]) -> Result<Option<ClipboardContent>> {
+    // Request every representation from the same OLE data object.
+    let clipboard = unsafe { OleGetClipboard()? };
+    let files = read_format(&clipboard, CF_HDROP.0, |data| Some(hdrop::decode(data)))?;
+    let content = if let Some(files) = files {
+        let Some(files) = files else { return Ok(None) };
+        let effect = read_format(&clipboard, formats.drop_effect, |data| {
+            let bytes = data.get(..4).and_then(|bytes| bytes.try_into().ok());
+            Some(bytes.map(u32::from_le_bytes))
+        })?;
+        if effect.is_some_and(|effect| !effect.is_some_and(hdrop::offers_copy)) {
+            return Ok(None);
+        }
+        ClipboardContent::file_drop(files)
+    } else if let Some(image) = read_image(&clipboard, formats.png)? {
+        ClipboardContent::picture(image)
+    } else {
+        let Some(content) = read_text(&clipboard, formats.html)? else {
+            return Ok(None);
+        };
+        content
+    };
+    let own_marker = read_format(&clipboard, formats.source, |data| {
+        let marker = data.get(..MARKER_SIZE)?;
+        (marker[..32] == source[..] && marker[32..64] == content.hash()).then_some(())
+    })?;
+    if own_marker.is_some() {
+        tracing::info!("ignored RookieClip clipboard writeback");
+        return Ok(None);
+    }
+    Ok(Some(content))
+}
+
+fn read_image(clipboard: &IDataObject, png: u16) -> Result<Option<ClipboardImage>> {
+    for format in [png, CF_DIBV5.0, CF_DIB.0] {
+        let decoded = read_format(clipboard, format, |data| {
+            Some(if format == png {
+                ClipboardImage::from_clipboard_png(data)
+            } else {
+                ClipboardImage::from_dib(data)
+            })
+        });
+        match decoded {
+            Ok(None) => {}
+            Ok(Some(Ok(image))) => return Ok(Some(image)),
+            Err(err) if clipboard_locked(&err) => return Err(err),
+            Ok(Some(Err(err))) | Err(err) => {
+                tracing::debug!(error = %err, format, "skipped clipboard image format")
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn read_text(clipboard: &IDataObject, format: u16) -> Result<Option<ClipboardContent>> {
+    let text = read_format(clipboard, CF_UNICODETEXT.0, decode_text)?;
+    let html = read_format(clipboard, format, |data| {
+        html::extract(data).map(str::to_owned)
+    })?;
+    if text.is_none() && html.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(ClipboardContent {
+        text: text.unwrap_or_default(),
+        html,
+        image: None,
+        files: None,
+    }))
+}
+
+fn decode_text(data: &[u8]) -> Option<String> {
+    let mut units = data
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(u16::from_le_bytes);
+    let mut terminated = false;
+    let text = char::decode_utf16(units.by_ref().take_while(|&unit| {
+        terminated = unit == 0;
+        !terminated
+    }))
+    .map(|scalar| scalar.unwrap_or(char::REPLACEMENT_CHARACTER))
+    .collect();
+    terminated.then_some(text)
+}
+
+struct Medium(STGMEDIUM);
+
+impl Drop for Medium {
+    fn drop(&mut self) {
+        unsafe { ReleaseStgMedium(&mut self.0) };
+    }
+}
+
+fn read_format<T>(
+    clipboard: &IDataObject,
+    format: u16,
+    decode: impl FnOnce(&[u8]) -> Option<T>,
+) -> Result<Option<T>> {
+    let request = FORMATETC {
+        cfFormat: format,
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+        ..FORMATETC::default()
+    };
+    unsafe {
+        let medium = match clipboard.GetData(&request) {
+            Ok(data) => Medium(data),
+            Err(err) if matches!(err.code(), DV_E_FORMATETC | DV_E_CLIPFORMAT | DV_E_TYMED) => {
+                return Ok(None)
+            }
+            Err(err) => return Err(err.into()),
+        };
+        if medium.0.tymed != request.tymed {
+            return Ok(None);
+        }
+        let handle = medium.0.u.hGlobal;
+        let len = GlobalSize(handle);
+        if !(1..=isize::MAX as usize).contains(&len) {
+            return Ok(None);
+        }
+        let ptr = GlobalLock(handle).cast::<u8>();
+        if ptr.is_null() {
+            return Err(windows::core::Error::from_thread().into());
+        }
+        let result = decode(std::slice::from_raw_parts(ptr, len));
+        let _ = GlobalUnlock(handle);
+        Ok(result)
+    }
+}
+
+pub(super) fn write(
+    content: &ClipboardContent,
+    source: &[u8; 32],
+    write_sequence: u64,
+    permitted: impl FnOnce() -> bool,
+) -> Result<Option<u32>> {
+    let formats = Formats::register()?;
+    let mut marker = [0; MARKER_SIZE];
+    marker[..32].copy_from_slice(source);
+    marker[32..64].copy_from_slice(&content.hash());
+    marker[64..].copy_from_slice(&write_sequence.to_le_bytes());
+    let mut data = vec![(formats.source, GlobalData::new(&marker)?)];
+    if let Some(files) = &content.files {
+        data.push((CF_HDROP.0, GlobalData::new(&hdrop::encode(files))?));
+        data.push((
+            formats.drop_effect,
+            GlobalData::new(&hdrop::COPY.to_le_bytes())?,
+        ));
+    } else if let Some(image) = &content.image {
+        let (v5, dib) = image.windows_bitmaps()?;
+        data.push((formats.png, GlobalData::new(image.png())?));
+        data.push((CF_DIBV5.0, GlobalData::new(&v5)?));
+        data.push((CF_DIB.0, GlobalData::new(&dib)?));
+    } else {
+        let text: Vec<u8> = content
+            .text
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        if let Some(fragment) = &content.html {
+            data.push((
+                formats.html,
+                GlobalData::new(html::encode(fragment).as_bytes())?,
+            ));
+        }
+        data.push((CF_UNICODETEXT.0, GlobalData::new(&text)?));
+    }
+
+    let window = WriteWindow(message_window()?);
+    let open = retry(|| Open::new(window.0), |_| true)?;
+    if !permitted() {
+        return Ok(None);
+    }
+    unsafe {
+        EmptyClipboard()?;
+        for (format, memory) in data {
+            if let Err(err) = memory.publish(format) {
+                // The clipboard stays locked until all formats are published or cleared.
+                let _ = EmptyClipboard();
+                return Err(err);
+            }
+        }
+    }
+    // Windows can synthesize formats and bump the sequence on close. While
+    // our window is still alive, verify the final version belongs to it.
+    open.close()?;
+    let version = sequence();
+    if unsafe { GetClipboardOwner() }.ok() != Some(window.0) || sequence() != version {
+        return Err(io::Error::other("clipboard changed before writeback finished").into());
+    }
+    Ok(Some(version))
+}
+
+struct WriteWindow(HWND);
+
+impl Drop for WriteWindow {
+    fn drop(&mut self) {
+        let _ = unsafe { DestroyWindow(self.0) };
+    }
+}
+
+struct Open(bool);
+
+impl Open {
+    fn new(window: HWND) -> Result<Self> {
+        unsafe { OpenClipboard(Some(window))? };
+        Ok(Self(true))
+    }
+
+    fn close(mut self) -> windows::core::Result<()> {
+        unsafe { CloseClipboard()? };
+        self.0 = false;
+        Ok(())
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        if self.0 {
+            let _ = unsafe { CloseClipboard() };
+        }
+    }
+}
+
+struct GlobalData(HGLOBAL);
+
+impl GlobalData {
+    fn new(bytes: &[u8]) -> Result<Self> {
+        if bytes.is_empty() {
+            return Err(io::Error::other("clipboard format has no bytes").into());
+        }
+        unsafe {
+            let memory = Self(GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len())?);
+            let ptr = GlobalLock(memory.0).cast::<u8>();
+            if ptr.is_null() {
+                return Err(windows::core::Error::from_thread().into());
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+            let _ = GlobalUnlock(memory.0);
+            Ok(memory)
+        }
+    }
+
+    fn publish(mut self, format: u16) -> Result<()> {
+        unsafe { SetClipboardData(u32::from(format), Some(HANDLE(self.0 .0)))? };
+        // Windows now owns the allocation.
+        self.0 = HGLOBAL::default();
+        Ok(())
+    }
+}
+
+impl Drop for GlobalData {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            let _ = unsafe { GlobalFree(Some(self.0)) };
+        }
+    }
+}
+
+fn retry<T>(
+    mut action: impl FnMut() -> Result<T>,
+    retryable: impl Fn(&Error) -> bool,
+) -> Result<T> {
+    let deadline = Instant::now() + RETRY_BUDGET;
+    let mut delay = Duration::from_millis(10);
+    loop {
+        let result = action();
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if !matches!(&result, Err(error) if retryable(error)) || remaining.is_zero() {
+            return result;
+        }
+        thread::sleep(delay.min(remaining));
+        delay = (delay * 2).min(Duration::from_millis(100));
+    }
+}

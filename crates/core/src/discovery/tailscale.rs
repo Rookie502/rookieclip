@@ -8,9 +8,12 @@
 //! resolution failure as "peer offline".
 
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
@@ -23,8 +26,10 @@ pub const WINDOWS_CLI: &str = r"C:\Program Files\Tailscale\tailscale.exe";
 /// A peer that is online and has an IPv4 address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Peer {
-    /// Tailscale's stable node key for this peer.
+    /// Tailscale's current public node key.
     pub node_key: String,
+    /// Stable Tailscale device ID, independent of key rotation and IP.
+    pub node_id: String,
     /// Hostname Tailscale reports for the peer.
     pub host_name: String,
     /// First IPv4 address found in `TailscaleIPs`.
@@ -34,6 +39,8 @@ pub struct Peer {
 /// The subset of `tailscale status --json` that RookieClip reads.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Status {
+    #[serde(rename = "BackendState", default)]
+    pub backend_state: String,
     /// The local node.
     #[serde(rename = "Self", default)]
     pub this_node: Option<Node>,
@@ -46,6 +53,8 @@ pub struct Status {
 /// One node in the tailnet.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Node {
+    #[serde(rename = "ID", default)]
+    pub id: String,
     /// Hostname, as shown in the Tailscale UI.
     #[serde(rename = "HostName", default)]
     pub host_name: String,
@@ -90,12 +99,34 @@ impl Status {
             .filter_map(|(node_key, node)| {
                 node.ipv4().map(|ipv4| Peer {
                     node_key: node_key.clone(),
+                    node_id: node.id.clone(),
                     host_name: node.host_name.clone(),
                     ipv4,
                 })
             })
             .collect()
     }
+
+    /// Interface address on which the Tailscale-only service can bind.
+    pub fn local_address(&self) -> Result<Ipv4Addr> {
+        if self.backend_state != "Running" {
+            return Err(Error::TailscaleFailed(format!(
+                "Tailscale is not running ({})",
+                self.backend_state,
+            )));
+        }
+        self.this_node
+            .as_ref()
+            .and_then(Node::ipv4)
+            .filter(|&address| is_tailnet_ipv4(address))
+            .ok_or_else(|| Error::TailscaleFailed("no local Tailscale IPv4 address".into()))
+    }
+}
+
+/// Whether an address is in the configured Tailscale IPv4 range.
+pub fn is_tailnet_ipv4(ip: Ipv4Addr) -> bool {
+    let [first, second, ..] = ip.octets();
+    first == 100 && (64..=127).contains(&second)
 }
 
 /// Runs `tailscale status --json` and parses the result.
@@ -125,26 +156,61 @@ fn cli_candidates() -> Vec<PathBuf> {
 }
 
 fn run(cli: &Path) -> Result<Status> {
-    let output = Command::new(cli)
+    let mut child = Command::new(cli)
         .args(["status", "--json"])
-        .output()
-        .map_err(|_| Error::TailscaleMissing)?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                Error::TailscaleMissing
+            } else {
+                Error::TailscaleFailed(err.to_string())
+            }
+        })?;
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let stderr = child.stderr.take().expect("stderr is piped");
+    let stdout = thread::spawn(move || read_pipe(stdout));
+    let stderr = thread::spawn(move || read_pipe(stderr));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let exit = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            status => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(Error::TailscaleFailed(status.err().map_or_else(
+                    || "status timed out".into(),
+                    |error| error.to_string(),
+                )));
+            }
+        }
+    };
+    let wait_pipe = |result: thread::Result<std::io::Result<Vec<u8>>>| {
+        result.map_err(|_| std::io::Error::other("could not read Tailscale output"))?
+    };
+    let stdout = wait_pipe(stdout.join())?;
+    let stderr = wait_pipe(stderr.join())?;
+    let exit = exit?;
+    if !exit.success() {
+        let stderr = String::from_utf8_lossy(&stderr);
         let detail = stderr.trim();
-
         let message = if detail.is_empty() {
-            format!("exit status {}", output.status)
+            format!("exit status {exit}")
         } else {
             detail.to_owned()
         };
-
         return Err(Error::TailscaleFailed(message));
     }
+    Ok(serde_json::from_slice(&stdout)?)
+}
 
-    let status = serde_json::from_slice(&output.stdout)?;
-    Ok(status)
+fn read_pipe(mut source: impl Read) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    source.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 #[cfg(test)]

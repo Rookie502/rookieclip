@@ -27,10 +27,10 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
   rustfmt:
     name: rustfmt
@@ -61,25 +61,40 @@ jobs:
   build:
     name: build (windows x64)
     runs-on: windows-latest
-    needs: lint-and-test
+    needs: [lint-and-test, rustfmt, portability]
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
       - name: Build release
-        run: cargo build --workspace --release
+        run: cargo build --workspace --release --locked --target x86_64-pc-windows-msvc
+
+      - name: Package Windows x64 portable ZIP
+        shell: pwsh
+        run: ./scripts/package-windows.ps1 -Executable target/x86_64-pc-windows-msvc/release/rookieclip-daemon.exe -OutputDirectory target/dist
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: rookieclip-daemon-windows-x64
-          path: target/release/rookieclip-daemon.exe
+          path: target/x86_64-pc-windows-msvc/release/rookieclip-daemon.exe
+          if-no-files-found: error
+
+      - name: Upload portable ZIP
+        uses: actions/upload-artifact@v7
+        with:
+          name: rookieclip-windows-x64-portable
+          path: |
+            target/dist/rookieclip-*-windows-x64.zip
+            target/dist/rookieclip-*-windows-x64.zip.sha256
           if-no-files-found: error
 
   portability:
@@ -96,4 +111,4 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Test core only
-        run: cargo test -p rookieclip-core
+        run: cargo test -p rookieclip-core --locked

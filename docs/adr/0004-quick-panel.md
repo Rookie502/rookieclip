@@ -30,7 +30,7 @@ v1 采用**方案 2：有焦点面板 + 焦点恢复**
 
 1. 唤出前记录 `GetForegroundWindow()`
 2. 面板获取焦点，用户选择
-3. 隐藏面板 → `SetForegroundWindow(target)` → 确认焦点已恢复 → `SendInput(Ctrl+V)`
+3. 面板仍持有前台焦点时调用 `SetForegroundWindow(target)`，随后隐藏面板。确认原窗口和子控件已恢复焦点，且剪贴板仍是选中条目后，再调用 `SendInput(Ctrl+V)`。
 
 保留升级路径：若实测焦点恢复不稳定，改为**方案 1：无焦点面板 + 低级键盘钩子**（面板 `WS_EX_NOACTIVATE`，永不抢焦点，用 `WH_KEYBOARD_LL` 自行维护搜索输入）。
 

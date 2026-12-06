@@ -9,14 +9,20 @@
 //! `docs/architecture.md` §4.3 for the reasoning.
 //!
 //! 1. The UI thread never blocks.
-//! 2. Exactly one module may touch the Win32 clipboard.
+//! 2. Only the clipboard reader may open and read the Win32 clipboard.
 //! 3. Every channel is bounded and used with `try_send`.
 //! 4. Every external call has a timeout.
 //! 5. Pausing is an atomic flag, never a thread lifecycle operation.
 
+#[cfg(windows)]
+pub mod clipboard;
 pub mod config;
 pub mod discovery;
 pub mod error;
+pub mod file_drop;
+pub mod image_clip;
 pub mod model;
+pub mod storage;
+pub mod transport;
 
 pub use error::{Error, Result};

@@ -15,6 +15,15 @@ pub enum Error {
     #[error("could not parse `tailscale status --json`: {0}")]
     TailscaleParse(#[from] serde_json::Error),
 
+    /// A clipboard or window API reported a Windows error.
+    #[cfg(windows)]
+    #[error(transparent)]
+    Windows(#[from] windows::core::Error),
+
+    /// A SQLite operation could not be completed.
+    #[error("SQLite history: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+
     /// An operating-system level failure.
     #[error(transparent)]
     Io(#[from] io::Error),

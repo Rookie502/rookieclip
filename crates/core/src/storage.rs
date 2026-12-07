@@ -163,6 +163,7 @@ pub struct Usage {
     pub entries: u64,
     pub history_bytes: u64,
     pub database_bytes: u64,
+    pub wal_bytes: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -233,14 +234,15 @@ impl History {
         )?;
         let mut wal = path.as_os_str().to_os_string();
         wal.push("-wal");
-        let database_bytes = fs::metadata(path)?.len()
-            + fs::metadata(PathBuf::from(wal))
-                .map(|meta| meta.len())
-                .unwrap_or(0);
+        let wal_bytes = fs::metadata(PathBuf::from(wal))
+            .map(|meta| meta.len())
+            .unwrap_or(0);
+        let database_bytes = fs::metadata(path)?.len() + wal_bytes;
         Ok(Usage {
             entries: entries as u64,
             history_bytes: history_bytes as u64,
             database_bytes,
+            wal_bytes,
         })
     }
 

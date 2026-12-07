@@ -1,15 +1,14 @@
-//! Native Windows history and the keyboard-operated quick panel.
+//! Desktop host using the Slint event loop and a hidden Win32 message receiver.
 
 mod assets;
 mod brand;
 mod focus;
 mod instance;
-mod layout;
+mod platform;
 mod prefs;
 mod settings;
-mod theme;
+mod view;
 mod wheel;
-mod win;
 mod workspace;
 
 use std::cell::RefCell;
@@ -18,7 +17,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -26,13 +25,12 @@ use std::time::{Duration, Instant};
 use rookieclip_core::clipboard;
 use rookieclip_core::config::Preferences;
 use rookieclip_core::storage::{ClipOrigin, History, HistoryAction, HistoryEntry};
-use windows::Win32::Foundation::HWND;
+use slint::{CloseRequestResponse, ComponentHandle, SharedString, Timer, TimerMode};
+use windows::Win32::Foundation::{HINSTANCE, HWND};
 use windows::Win32::System::Console::{GetConsoleProcessList, GetConsoleWindow};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-};
-use windows::Win32::UI::Input::Ime::{
-    ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, GCS_COMPSTR,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -40,19 +38,21 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use self::assets::{Cache, Key, Visual};
 use self::focus::Target;
 use self::instance::Instance;
-use self::win::View;
+use self::view::View;
 use crate::SharedPreferences;
+
+slint::include_modules!();
 
 pub(super) use self::instance::Launch;
 const HISTORY: usize = 0;
 const QUICK: usize = 1;
 const HOTKEY_ID: i32 = 1;
-const TIMER_ID: usize = 1;
 const PREVIEW_LIMIT: u32 = 50;
 const REFRESH: Duration = Duration::from_secs(1);
 const SEARCH_DELAY: Duration = Duration::from_millis(120);
 const RESTORE_INTERVAL: Duration = Duration::from_millis(50);
 const MANUAL: &str = "已复制，请在原窗口手动 Ctrl+V";
+const QUICK_DEFAULT: (i32, i32) = (408, 552);
 
 pub(super) fn run(
     path: PathBuf,
@@ -63,8 +63,6 @@ pub(super) fn run(
         return Ok(());
     };
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    // Explorer can allocate a console for this dual CLI/desktop executable.
-    // Keep a shared terminal visible for people who launched it there.
     let mut attached = [0; 2];
     if unsafe { GetConsoleProcessList(&mut attached) } == 1 {
         let console = unsafe { GetConsoleWindow() };
@@ -74,28 +72,24 @@ pub(super) fn run(
     }
     let initial = History::preferences(&path)?;
     let shared = Arc::new(RwLock::new(initial.clone()));
-    theme::apply(&initial);
     let override_hotkey = std::env::var("ROOKIECLIP_HOTKEY").ok();
     let mut hotkey = override_hotkey
         .clone()
         .unwrap_or_else(|| initial.hotkey.clone());
     let (modifiers, key) = parse_hotkey(&hotkey)?;
-    let instance = win::register()?;
-    let shell = workspace::Shell::new(instance)?;
+    let shell = workspace::Shell::new(HINSTANCE(unsafe { GetModuleHandleW(None)? }.0))?;
+    let window = shell.hwnd;
+    let manager = ManagerWindow::new()?;
+    let quick = QuickWindow::new()?;
     let visuals = Rc::new(RefCell::new(Cache::new()));
     let panes = [
-        Pane::new(View::new(
-            instance,
-            false,
-            visuals.clone(),
-            Some(shell.hwnd),
-        )?),
-        Pane::new(View::new(instance, true, visuals.clone(), None)?),
+        Pane::new(View::manager(manager.clone_strong(), visuals.clone())),
+        Pane::new(View::quick(quick.clone_strong(), visuals.clone())),
     ];
-    let window = shell.hwnd;
-    panes[QUICK].view.set_quick_size(initial.quick_panel_size);
-    let _ = shell.set_topmost(initial.always_on_top);
-    panes[HISTORY].view.set_pin(initial.always_on_top);
+    panes[HISTORY].view.ui().set_pinned(initial.always_on_top);
+    for pane in &panes {
+        pane.view.appearance(&initial);
+    }
     let mut hotkey_error =
         unsafe { RegisterHotKey(Some(window), HOTKEY_ID, modifiers | MOD_NOREPEAT, key) }.err();
     if hotkey_error.is_some() && override_hotkey.is_none() && hotkey == "Alt+V" {
@@ -110,9 +104,6 @@ pub(super) fn run(
     if hotkey_error.is_some() {
         tracing::warn!(%hotkey, "global hotkey unavailable; set ROOKIECLIP_HOTKEY to choose another");
     }
-    if unsafe { SetTimer(Some(window), TIMER_ID, 35, None) } == 0 {
-        return Err(win::last_error("could not start Windows UI timer").into());
-    }
     let registration = Registration {
         hwnd: window,
         hotkey: hotkey_error.is_none(),
@@ -123,14 +114,13 @@ pub(super) fn run(
     let (image_updates, image_events) = mpsc::channel();
     let (requests, commands) = mpsc::channel();
     let report = Arc::new(Mutex::new(crate::sync::State::default()));
-    let settings_page =
-        settings::Page::new(instance, window, path.clone(), report.clone(), requests)?;
-    let preferences = prefs::Page::new(instance, window, path.clone(), shared.clone())?;
-    shell.attach(
-        panes[HISTORY].view.hwnd,
-        settings_page.hwnd,
-        preferences.hwnd,
-    );
+    let settings = settings::Page::new(
+        manager.clone_strong(),
+        path.clone(),
+        report.clone(),
+        requests,
+    )?;
+    let preferences = prefs::Page::new(manager.clone_strong(), path.clone(), shared.clone())?;
     let work_updates = updates.clone();
     let work_path = path.clone();
     let work_preferences = shared.clone();
@@ -138,10 +128,10 @@ pub(super) fn run(
         .name("history-ui-worker".into())
         .spawn(move || worker(&work_path, work, work_updates, work_preferences))?;
     let image_path = path.clone();
-    let capture_preferences = shared.clone();
     thread::Builder::new()
         .name("history-visuals".into())
         .spawn(move || assets::worker(&image_path, image_work, image_updates))?;
+    let capture_preferences = shared.clone();
     thread::Builder::new()
         .name("history-ui-capture".into())
         .spawn(move || {
@@ -156,19 +146,53 @@ pub(super) fn run(
                 let _ = updates.try_send(Event::CaptureUnavailable(error.to_string()));
             }
         })?;
+    let (tx, actions) = mpsc::channel();
+    for (index, pane) in panes.iter().enumerate() {
+        pane.connect(index, &tx);
+    }
+    for (window, pane) in [(manager.window(), HISTORY), (quick.window(), QUICK)] {
+        let tx = tx.clone();
+        window.on_close_requested(move || {
+            let _ = tx.send(UiAction::Close(pane));
+            CloseRequestResponse::KeepWindowShown
+        });
+    }
+    let sender = tx.clone();
+    manager.on_navigate(move |section| {
+        let _ = sender.send(UiAction::Navigate(section as usize));
+    });
+    let sender = tx.clone();
+    manager.global::<PreferencesUi>().on_edit(move |id, value| {
+        let _ = sender.send(UiAction::PreferenceEdit(id, value));
+    });
+    let sender = tx.clone();
+    manager.global::<PreferencesUi>().on_action(move |name| {
+        let _ = sender.send(UiAction::Preference(name));
+    });
+    let sender = tx.clone();
+    manager.global::<SyncUi>().on_select(move |index| {
+        let _ = sender.send(UiAction::Device(index));
+    });
+    manager.global::<SyncUi>().on_action(move |name| {
+        let _ = tx.send(UiAction::Sync(name));
+    });
 
     let mut ui = Desktop {
+        actions,
+        manager,
         panes,
+        registration,
         shell,
-        settings: settings_page,
+        settings,
         preferences,
         instance_guard,
         last_instance_check: Instant::now(),
         quick_wheel: wheel::QuickWheel::default(),
+        quick_frame: HWND::default(),
+        quick_size: initial.quick_panel_size.unwrap_or(QUICK_DEFAULT),
         quick_requested: None,
         shared,
         applied: initial,
-        registration,
         override_hotkey: override_hotkey.is_some(),
         registered_hotkey: hotkey_error.is_none().then(|| hotkey.clone()),
         jobs,
@@ -183,6 +207,7 @@ pub(super) fn run(
         target: None,
         selecting: None,
         restoring: None,
+        pending_delete: None,
         serial: 0,
         hotkey_ready: hotkey_error.is_none(),
         hotkey_note: if hotkey_error.is_some() {
@@ -191,13 +216,19 @@ pub(super) fn run(
             hotkey
         },
     };
-    match launch {
-        Launch::Quick => ui.open_quick(QuickOpen::Show),
-        Launch::History => ui.open_history(),
-        Launch::Hidden if !ui.hotkey_ready && !ui.shell.has_tray() => ui.open_history(),
-        Launch::Hidden => {}
-    }
-    ui.event_loop()
+    let timer = Timer::default();
+    let mut launch = Some(launch);
+    timer.start(TimerMode::Repeated, Duration::from_millis(20), move || {
+        match launch.take() {
+            Some(Launch::Quick) => ui.open_quick(QuickOpen::Show),
+            Some(Launch::History) => ui.open_history(),
+            Some(Launch::Hidden) if !ui.hotkey_ready && !ui.shell.has_tray() => ui.open_history(),
+            _ => {}
+        }
+        ui.tick()
+    });
+    slint::run_event_loop_until_quit()?;
+    Ok(())
 }
 
 struct Registration {
@@ -210,8 +241,23 @@ impl Drop for Registration {
         if self.hotkey {
             let _ = unsafe { UnregisterHotKey(Some(self.hwnd), HOTKEY_ID) };
         }
-        let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_ID) };
     }
+}
+
+enum UiAction {
+    Search(usize, SharedString),
+    Category(usize, usize),
+    Row(usize, usize, bool),
+    Select(usize, usize),
+    Copy(usize, bool),
+    Command(usize, SharedString),
+    Shortcut(usize, i32, bool),
+    Navigate(usize),
+    Close(usize),
+    PreferenceEdit(i32, SharedString),
+    Preference(SharedString),
+    Device(i32),
+    Sync(SharedString),
 }
 
 fn parse_hotkey(text: &str) -> io::Result<(HOT_KEY_MODIFIERS, u32)> {
@@ -407,6 +453,44 @@ impl Pane {
         }
     }
 
+    fn connect(&self, pane: usize, actions: &Sender<UiAction>) {
+        let ui = self.view.ui();
+        let tx = actions.clone();
+        ui.on_search(move |text| {
+            let _ = tx.send(UiAction::Search(pane, text));
+        });
+        let tx = actions.clone();
+        ui.on_category(move |filter| {
+            let _ = tx.send(UiAction::Category(pane, filter as usize));
+        });
+        let tx = actions.clone();
+        ui.on_row_click(move |row| {
+            let _ = tx.send(UiAction::Row(pane, row as usize, false));
+        });
+        let tx = actions.clone();
+        ui.on_double_click(move |row| {
+            let _ = tx.send(UiAction::Row(pane, row as usize, true));
+        });
+        let tx = actions.clone();
+        ui.on_select(move |row| {
+            let _ = tx.send(UiAction::Select(pane, row as usize));
+        });
+        let tx = actions.clone();
+        ui.on_copy(move |paste| {
+            let _ = tx.send(UiAction::Copy(pane, paste));
+        });
+        let tx = actions.clone();
+        ui.on_command(move |name| {
+            let _ = tx.send(UiAction::Command(pane, name));
+        });
+        let tx = actions.clone();
+
+        ui.on_shortcut(move |key, control| {
+            !platform::composing(unsafe { GetForegroundWindow() })
+                && tx.send(UiAction::Shortcut(pane, key, control)).is_ok()
+        });
+    }
+
     fn render(&mut self, rows: Vec<HistoryEntry>) {
         if self.rows == rows {
             return;
@@ -434,76 +518,8 @@ impl Pane {
         } else {
             selected.and_then(position).unwrap_or(top)
         };
-        self.view.set_rows(
-            rows.iter()
-                .map(|entry| win::Row {
-                    id: entry.id,
-                    origin: entry.origin.clone(),
-                    caption: preview(entry),
-                    created_at: entry.created_at,
-                    image: entry.image_hash,
-                    kind: clip_type(entry),
-                    pinned: entry.pinned,
-                    favorite: entry.favorite,
-                })
-                .collect(),
-            next,
-            top,
-        );
+        self.view.set_rows(&rows, next, top);
         self.rows = rows;
-    }
-}
-
-fn preview(entry: &HistoryEntry) -> String {
-    if let Some(size) = entry.image {
-        return format!("图片  ·  {} × {}", size.width, size.height);
-    }
-    if let Some(count) = entry.file_count {
-        let files = entry
-            .content
-            .text
-            .lines()
-            .filter(|name| !name.is_empty())
-            .collect::<Vec<_>>()
-            .join("  ·  ");
-        return if count > 1 {
-            format!("{count} 项  ·  {files}")
-        } else {
-            files
-        };
-    }
-    let text = entry
-        .content
-        .text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let kind = if entry.content.html.is_some() {
-        "HTML"
-    } else {
-        "文本"
-    };
-    if text.is_empty() {
-        format!("{kind}  ·  无文字预览")
-    } else {
-        text
-    }
-}
-
-fn clip_type(entry: &HistoryEntry) -> win::ClipType {
-    if entry.file_count.is_some() {
-        win::ClipType::File
-    } else if entry.image.is_some() {
-        win::ClipType::Image
-    } else if entry
-        .content
-        .text
-        .split_whitespace()
-        .any(|word| word.starts_with("https://") || word.starts_with("http://"))
-    {
-        win::ClipType::Link
-    } else {
-        win::ClipType::Text
     }
 }
 
@@ -533,17 +549,22 @@ struct Restore {
 }
 
 struct Desktop {
+    actions: Receiver<UiAction>,
+    manager: ManagerWindow,
     panes: [Pane; 2],
+    registration: Registration,
     shell: workspace::Shell,
     settings: settings::Page,
     preferences: prefs::Page,
     instance_guard: Instance,
     last_instance_check: Instant,
     quick_wheel: wheel::QuickWheel,
+    quick_frame: HWND,
     quick_requested: Option<QuickOpen>,
+    quick_size: (i32, i32),
     shared: SharedPreferences,
     applied: Preferences,
-    registration: Registration,
+
     override_hotkey: bool,
     registered_hotkey: Option<String>,
     jobs: SyncSender<Work>,
@@ -558,104 +579,87 @@ struct Desktop {
     target: Option<Target>,
     selecting: Option<Selection>,
     restoring: Option<Restore>,
+    pending_delete: Option<(usize, i64)>,
     serial: u64,
     hotkey_ready: bool,
     hotkey_note: String,
 }
 
 impl Desktop {
-    fn event_loop(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        let mut message = MSG::default();
-        loop {
-            match unsafe { GetMessageW(&mut message, None, 0, 0) }.0 {
-                -1 => return Err(win::last_error("Windows message queue failed").into()),
-                0 => return Ok(()),
-                _ => {}
+    fn platform_event(&mut self, event: workspace::Event) {
+        match event {
+            workspace::Event::Hotkey => self.open_quick(QuickOpen::Toggle),
+            workspace::Event::Recreate => self.shell.recreate_tray(),
+            workspace::Event::QuickSize => {
+                if let Some(size) = platform::quick_size(self.panes[QUICK].view.hwnd()) {
+                    if size.0 > 0 && size.1 > 0 && size != self.quick_size {
+                        self.quick_size = size;
+                        self.preferences.remember_quick_size(size);
+                    }
+                }
             }
-            let pane = self
-                .panes
-                .iter()
-                .position(|pane| pane.view.hwnd == message.hwnd);
-            match message.message {
-                WM_HOTKEY if message.wParam.0 == HOTKEY_ID as usize => {
-                    self.open_quick(QuickOpen::Toggle)
-                }
-                WM_TIMER if message.hwnd == self.shell.hwnd && message.wParam.0 == TIMER_ID => {
-                    self.tick()
-                }
-                win::CLOSE if message.hwnd == self.shell.hwnd => {
-                    if message.wParam.0 == 1 {
-                        return Ok(());
-                    }
-                    let _ = unsafe { ShowWindow(self.shell.hwnd, SW_HIDE) };
-                }
-                win::CLOSE if pane == Some(QUICK) => self.dismiss(),
-                win::QUICK_RESIZED if pane == Some(QUICK) => self
-                    .preferences
-                    .remember_quick_size(self.panes[QUICK].view.quick_size()),
-                win::QUICK_CLICK if pane == Some(QUICK) => {
-                    let view = &self.panes[QUICK].view;
-                    if let Some(id) = view.take_quick_click() {
-                        let enabled = self.shared.read().unwrap().quick_click_to_copy;
-                        if enabled && unsafe { IsWindowVisible(view.hwnd) }.as_bool() {
-                            if self
-                                .selecting
-                                .as_ref()
-                                .is_some_and(|work| work.auto_copy.is_some())
-                            {
-                                self.selecting = None;
-                            }
-                            self.select_entry(QUICK, false, id);
+            workspace::Event::QuickWheel(delta) => {
+                let pane = &self.panes[QUICK];
+                let rows = self.quick_wheel.scroll_rows(delta);
+                pane.view.scroll_rows(rows, pane.rows.len());
+            }
+            workspace::Event::Tray(value) => match self.shell.tray_event(value) {
+                Some(workspace::TrayEvent::Open) => self.toggle_tray_panel(),
+                Some(workspace::TrayEvent::Menu) => {
+                    let startup = self.shared.read().unwrap().start_on_login;
+                    match self
+                        .shell
+                        .tray_menu(startup, self.preferences.startup_available())
+                    {
+                        Some(workspace::TrayCommand::Settings) => self.open_settings(2),
+                        Some(workspace::TrayCommand::Startup) => {
+                            self.preferences.set_startup_from_tray(!startup)
                         }
-                    }
-                }
-                win::CLOSE if message.hwnd == self.settings.hwnd => self.settings.close(),
-                win::COMMAND if message.hwnd == self.settings.hwnd => {
-                    self.settings.command(message.wParam.0)
-                }
-                win::COMMAND if message.hwnd == self.preferences.hwnd => {
-                    self.preferences.command(message.wParam.0)
-                }
-                win::COMMAND if message.hwnd == self.shell.hwnd => {
-                    let id = (message.wParam.0 & 0xffff) as i32;
-                    if (workspace::FIRST_TAB..workspace::FIRST_TAB + 6).contains(&id) {
-                        self.open_section((id - workspace::FIRST_TAB) as usize);
-                    }
-                }
-                win::COMMAND if pane.is_some() => self.command(pane.unwrap(), message.wParam.0),
-                workspace::TRAY if message.hwnd == self.shell.hwnd => {
-                    match self.shell.tray_event(message.lParam) {
-                        Some(workspace::TrayEvent::Open) => self.toggle_tray_panel(),
-                        Some(workspace::TrayEvent::Menu) => {
-                            let startup = self.shared.read().unwrap().start_on_login;
-                            match self
-                                .shell
-                                .tray_menu(startup, self.preferences.startup_available())
-                            {
-                                Some(workspace::TrayCommand::Settings) => self.open_settings(),
-                                Some(workspace::TrayCommand::Startup) => {
-                                    self.preferences.set_startup_from_tray(!startup)
-                                }
-                                Some(workspace::TrayCommand::Exit) => return Ok(()),
-                                None => {}
-                            }
+                        Some(workspace::TrayCommand::Exit) => {
+                            let _ = slint::quit_event_loop();
                         }
                         None => {}
                     }
                 }
-                WM_MOUSEWHEEL if self.scroll(&message) => {}
-                WM_KEYDOWN if self.key(&message) => {}
-                workspace::TRAY_RECREATE if message.hwnd == self.shell.hwnd => {
-                    self.shell.recreate_tray();
-                }
-                _ if self.shell.section() != 0
-                    && win::contains(self.shell.hwnd, message.hwnd)
-                    && unsafe { IsDialogMessageW(self.shell.hwnd, &message) }.as_bool() => {}
-                _ => unsafe {
-                    let _ = TranslateMessage(&message);
-                    DispatchMessageW(&message);
-                },
+                None => {}
+            },
+            workspace::Event::Exit => {
+                let _ = slint::quit_event_loop();
             }
+        }
+    }
+
+    fn action(&mut self, event: UiAction) {
+        match event {
+            UiAction::Search(pane, text) => self.search_changed(pane, &text),
+            UiAction::Category(pane, filter) => self.category(pane, filter),
+            UiAction::Select(pane, row) => self.panes[pane].view.select(row),
+            UiAction::Row(pane, row, double) => {
+                self.panes[pane].view.select(row);
+                let quick_click = pane == QUICK && self.shared.read().unwrap().quick_click_to_copy;
+                if double && !quick_click {
+                    self.select(pane, pane == QUICK);
+                } else if !double && quick_click && self.panes[QUICK].view.visible() {
+                    if self
+                        .selecting
+                        .as_ref()
+                        .is_some_and(|work| work.auto_copy.is_some())
+                    {
+                        self.selecting = None;
+                    }
+                    self.select(pane, false);
+                }
+            }
+            UiAction::Copy(pane, paste) => self.select(pane, paste),
+            UiAction::Command(pane, name) => self.command(pane, &name),
+            UiAction::Shortcut(pane, key, control) => self.shortcut(pane, key, control),
+            UiAction::Navigate(section) => self.open_section(section),
+            UiAction::Close(HISTORY) => self.panes[HISTORY].view.hide(),
+            UiAction::Close(_) => self.dismiss(),
+            UiAction::PreferenceEdit(id, value) => self.preferences.edit(id, value),
+            UiAction::Preference(name) => self.preferences.action(&name),
+            UiAction::Device(index) => self.settings.select(index),
+            UiAction::Sync(name) => self.settings.action(&name),
         }
     }
 
@@ -666,36 +670,30 @@ impl Desktop {
 
     fn open_manager(&mut self, section: usize) {
         self.open_section(section);
-        let control = if section == 0 {
-            self.panes[HISTORY].view.search
-        } else {
-            self.shell.nav_control(section)
-        };
         let target = Target::foreground();
-        win::show_foreground(self.shell.hwnd, control);
-        focus::activate_panel(self.shell.hwnd, control, target);
+        let view = &self.panes[HISTORY].view;
+        view.show(true);
+        focus::activate_panel(view.hwnd(), target);
     }
 
-    fn open_section(&mut self, index: usize) {
-        if index >= 2 {
-            self.preferences.open(index);
-        }
-        self.shell.show_section(index);
-        if index == 1 {
+    fn open_section(&mut self, section: usize) {
+        self.manager.set_section(section as i32);
+        self.preferences.open(section);
+        if section == 1 {
             self.settings.open();
         }
     }
 
-    fn open_settings(&mut self) {
+    fn open_settings(&mut self, section: usize) {
         self.quick_requested = None;
         self.restoring = None;
         self.target = None;
         self.dismiss();
-        self.open_manager(2);
+        self.open_manager(section);
     }
 
     fn toggle_tray_panel(&mut self) {
-        if unsafe { IsWindowVisible(self.panes[QUICK].view.hwnd) }.as_bool() {
+        if unsafe { IsWindowVisible(self.panes[QUICK].view.hwnd()) }.as_bool() {
             self.quick_requested = None;
             self.restoring = None;
             self.dismiss();
@@ -709,32 +707,6 @@ impl Desktop {
         }
     }
 
-    fn scroll(&mut self, message: &MSG) -> bool {
-        let quick = &self.panes[QUICK];
-        if win::contains(quick.view.hwnd, message.hwnd) {
-            let delta = (message.wParam.0 >> 16) as i16;
-            let rows = self.quick_wheel.scroll_rows(delta);
-            quick.view.scroll_rows(rows, quick.rows.len());
-            return true;
-        }
-        if win::contains(self.settings.hwnd, message.hwnd) {
-            return self.settings.scroll(message);
-        }
-        if win::contains(self.preferences.hwnd, message.hwnd)
-            && message.hwnd != self.preferences.hwnd
-        {
-            win::wheel(self.preferences.hwnd, message);
-            return true;
-        }
-        if let Some(pane) = self.panes.iter().find(|pane| {
-            win::contains(pane.view.hwnd, message.hwnd) && message.hwnd != pane.view.list
-        }) {
-            win::wheel(pane.view.list, message);
-            return true;
-        }
-        false
-    }
-
     fn open_quick(&mut self, open: QuickOpen) {
         let toggle = open == QuickOpen::Toggle;
         if self.selecting.is_some() || self.restoring.is_some() {
@@ -745,19 +717,21 @@ impl Desktop {
         }
         self.quick_requested = None;
         let current = Target::foreground();
-        let quick = self.panes[QUICK].view.hwnd;
+        let quick = self.panes[QUICK].view.hwnd();
         if unsafe { IsWindowVisible(quick) }.as_bool() {
             if toggle && current.is_some_and(|target| target.hwnd == quick) {
                 self.dismiss();
             } else {
                 let view = &self.panes[QUICK].view;
-                view.show();
-                focus::activate_panel(quick, view.search, current);
+                view.show(true);
+                focus::activate_panel(quick, current);
             }
             return;
         }
         let clipboard_sequence = (open == QuickOpen::CopyLatest).then(clipboard::sequence);
-        self.target = current.filter(|target| target.hwnd != self.shell.hwnd);
+        self.target = current.filter(|target| {
+            target.hwnd != self.panes[HISTORY].view.hwnd() && target.hwnd != self.shell.hwnd
+        });
         self.quick_wheel.reset();
         let pane = &mut self.panes[QUICK];
         pane.generation = pane.generation.wrapping_add(1);
@@ -765,13 +739,20 @@ impl Desktop {
         pane.keyword.clear();
         pane.filter = 0;
         pane.view.filter(0);
-        win::set_text(pane.view.search, "");
+        pane.view.ui().set_keyword("".into());
         pane.render(copy_previews(&self.recent, QUICK, pane.filter));
         pane.view.latest();
         pane.view.status("↑ ↓ 选择   Enter 粘贴   Ctrl+Enter 复制");
-        pane.view.show_near_cursor();
-        pane.view.show();
-        focus::activate_panel(pane.view.hwnd, pane.view.search, current);
+        platform::position_quick(pane.view.window(), self.quick_size);
+        pane.view.show(true);
+        let hwnd = pane.view.hwnd();
+        if hwnd != self.quick_frame {
+            match platform::configure_quick(hwnd, self.shell.hwnd) {
+                Ok(()) => self.quick_frame = hwnd,
+                Err(error) => tracing::warn!(%error, "could not configure quick panel resize"),
+            }
+        }
+        focus::activate_panel(hwnd, current);
         if let Some(clipboard_sequence) = clipboard_sequence {
             self.queue_write(
                 QUICK,
@@ -795,61 +776,91 @@ impl Desktop {
         }
     }
 
-    fn command(&mut self, index: usize, word: usize) {
-        let id = (word & 0xffff) as i32;
-        let notice = (word >> 16) as u32;
-        match (id, notice) {
-            (win::SEARCH, EN_CHANGE) => self.search_changed(index),
-            (win::LIST, LBN_SELCHANGE) => self.panes[index].view.update_selection(),
-            (win::LIST, LBN_DBLCLK)
-                if index != QUICK || !self.shared.read().unwrap().quick_click_to_copy =>
-            {
-                self.select(index, index == QUICK);
-            }
-            (win::PIN, BN_CLICKED) => self.panes[index].view.toggle_pin(),
-            (win::LATEST, BN_CLICKED) => {
+    fn command(&mut self, index: usize, name: &str) {
+        match name {
+            "latest" => {
                 if index == QUICK {
                     self.quick_wheel.reset();
                 }
                 self.panes[index].view.latest();
             }
-            (win::SETTINGS, BN_CLICKED) if index == HISTORY => self.history_menu(),
-            (win::SETTINGS, BN_CLICKED) => self.open_settings(),
-            (win::DISMISS, BN_CLICKED) if index == QUICK => self.dismiss(),
-            (id, BN_CLICKED)
-                if (win::FIRST_FILTER..win::FIRST_FILTER + win::FILTER_LABELS.len() as i32)
-                    .contains(&id) =>
-            {
-                if index == QUICK {
-                    self.quick_wheel.reset();
-                }
-                let pane = &mut self.panes[index];
-                pane.filter = (id - win::FIRST_FILTER) as usize;
-                pane.view.filter(pane.filter);
-                pane.view.latest();
-                if pane.keyword.is_empty() {
-                    pane.render(copy_previews(&self.recent, index, pane.filter));
-                    Self::result_status(pane, index, &self.hotkey_note);
-                } else {
-                    pane.generation = pane.generation.wrapping_add(1);
-                    pane.pending_search = Some(Instant::now());
-                    pane.render(Vec::new());
-                    pane.view.empty("搜索中…");
-                }
-            }
-            (win::ACTION, BN_CLICKED) if index == QUICK => {
+            "close" => self.dismiss(),
+            "settings" => self.open_settings(2),
+            "sync" => self.open_settings(1),
+            "history" => {
                 self.target = None;
                 self.dismiss();
                 self.open_history();
             }
-            (win::ACTION, BN_CLICKED) => self.select(index, false),
+            "copy" => self.select(index, false),
+            "topmost" => {
+                let view = &self.panes[HISTORY].view;
+                let enabled = !view.ui().get_pinned();
+                if platform::topmost(view.hwnd(), enabled) {
+                    view.ui().set_pinned(enabled);
+                }
+            }
+            "cancel-delete" | "confirm-delete" => {
+                if let Some((pane, id)) = self.pending_delete.take() {
+                    self.panes[pane].view.ui().set_confirm_delete(false);
+                    if name == "confirm-delete" {
+                        self.manage(pane, HistoryAction::Delete(id));
+                    }
+                }
+            }
+            "pin" | "favorite" | "delete" => {
+                let pane = &self.panes[index];
+                let Some(id) = pane
+                    .view
+                    .selection()
+                    .and_then(|row| pane.rows.get(row))
+                    .map(|row| row.id)
+                else {
+                    return;
+                };
+                match name {
+                    "pin" => self.manage(index, HistoryAction::TogglePin(id)),
+                    "favorite" => self.manage(index, HistoryAction::ToggleFavorite(id)),
+                    _ => {
+                        if let Some((pane, _)) = self.pending_delete.replace((index, id)) {
+                            self.panes[pane].view.ui().set_confirm_delete(false);
+                        }
+                        pane.view.ui().set_confirm_delete(true);
+                    }
+                }
+            }
             _ => {}
         }
     }
 
-    fn search_changed(&mut self, index: usize) {
+    fn manage(&self, pane: usize, action: HistoryAction) {
+        if self.jobs.try_send(Work::Manage(action)).is_err() {
+            self.panes[pane].view.status("历史正在处理，请稍后重试");
+        }
+    }
+
+    fn category(&mut self, index: usize, filter: usize) {
+        if index == QUICK {
+            self.quick_wheel.reset();
+        }
         let pane = &mut self.panes[index];
-        let keyword = win::text(pane.view.search).trim().to_owned();
+        pane.filter = filter;
+        pane.view.filter(filter);
+        pane.view.latest();
+        if pane.keyword.is_empty() {
+            pane.render(copy_previews(&self.recent, index, pane.filter));
+            Self::result_status(pane, index, &self.hotkey_note);
+        } else {
+            pane.generation = pane.generation.wrapping_add(1);
+            pane.pending_search = Some(Instant::now());
+            pane.render(Vec::new());
+            pane.view.empty("搜索中…");
+        }
+    }
+
+    fn search_changed(&mut self, index: usize, keyword: &str) {
+        let pane = &mut self.panes[index];
+        let keyword = keyword.trim().to_owned();
         if pane.keyword == keyword {
             return;
         }
@@ -871,142 +882,30 @@ impl Desktop {
         }
     }
 
-    fn history_menu(&self) {
-        let pane = &self.panes[HISTORY];
-        let Some(entry) = pane.view.selection().and_then(|index| pane.rows.get(index)) else {
-            return;
-        };
-        let choice = unsafe {
-            let Ok(menu) = CreatePopupMenu() else {
-                return;
-            };
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                1,
-                if entry.pinned {
-                    windows::core::w!("取消置顶记录")
-                } else {
-                    windows::core::w!("置顶记录")
-                },
-            );
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                2,
-                if entry.favorite {
-                    windows::core::w!("取消收藏")
-                } else {
-                    windows::core::w!("收藏记录")
-                },
-            );
-            let _ = AppendMenuW(menu, MF_STRING, 3, windows::core::w!("删除记录"));
-            let mut mouse = windows::Win32::Foundation::POINT::default();
-            let _ = GetCursorPos(&mut mouse);
-            let picked = TrackPopupMenu(
-                menu,
-                TPM_RETURNCMD | TPM_NONOTIFY,
-                mouse.x,
-                mouse.y,
-                None,
-                self.shell.hwnd,
-                None,
-            )
-            .0;
-            let _ = DestroyMenu(menu);
-            picked
-        };
-        let action = match choice {
-            1 => HistoryAction::TogglePin(entry.id),
-            2 => HistoryAction::ToggleFavorite(entry.id),
-            3 if unsafe {
-                MessageBoxW(
-                    Some(self.shell.hwnd),
-                    windows::core::w!("删除这条剪贴板记录？"),
-                    windows::core::w!("删除记录"),
-                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
-                )
-            } == IDYES =>
-            {
-                HistoryAction::Delete(entry.id)
+    fn shortcut(&mut self, pane: usize, key: i32, control: bool) {
+        match key {
+            0 if pane == QUICK => self.dismiss(),
+            1 => {
+                let keyword = self.panes[pane].view.ui().get_keyword();
+                self.search_changed(pane, &keyword);
+                self.select(pane, pane == QUICK && !control);
             }
-            _ => return,
-        };
-        let _ = self.jobs.try_send(Work::Manage(action));
-    }
-
-    fn key(&mut self, message: &MSG) -> bool {
-        if message.wParam.0 == b'A' as usize
-            && unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0
-            && (win::contains(self.shell.hwnd, message.hwnd)
-                || win::contains(self.panes[QUICK].view.hwnd, message.hwnd))
-            && win::select_all_edit(message.hwnd)
-        {
-            return true;
-        }
-        if let Some(tab) = self.shell.nav_button(message.hwnd) {
-            if message.wParam.0 == VK_RETURN.0 as usize {
-                self.open_section(tab);
-                return true;
-            }
-        }
-        let Some(index) = self
-            .panes
-            .iter()
-            .position(|pane| win::contains(pane.view.hwnd, message.hwnd))
-        else {
-            return false;
-        };
-        let view = &self.panes[index].view;
-        let key = message.wParam.0 as u16;
-        if message.hwnd == view.search && composing(view.search) {
-            return false;
-        }
-        match VIRTUAL_KEY(key) {
-            VK_ESCAPE if index == QUICK => self.dismiss(),
-            VK_RETURN => {
-                if let Some(id) = view.button_id(message.hwnd) {
-                    self.command(index, id as usize);
-                } else {
-                    // A posted EN_CHANGE may not have been processed yet.
-                    self.search_changed(index);
-                    let ctrl = unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0;
-                    self.select(index, index == QUICK && !ctrl);
+            2..=5 => {
+                let pane = &self.panes[pane];
+                if pane.rows.is_empty() {
+                    return;
                 }
-            }
-            VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT if message.hwnd == view.search => {
-                let count = self.panes[index].rows.len();
-                if count != 0 {
-                    let selection = view.selection().unwrap_or(0);
-                    let next = match VIRTUAL_KEY(key) {
-                        VK_DOWN => (selection + 1).min(count - 1),
-                        VK_UP => selection.saturating_sub(1),
-                        VK_NEXT => (selection + view.page_size()).min(count - 1),
-                        _ => selection.saturating_sub(view.page_size()),
-                    };
-                    view.select(next);
-                }
-            }
-            VK_TAB => {
-                let reverse = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
-                let controls: Vec<_> = if index == HISTORY {
-                    self.shell
-                        .nav_controls()
-                        .chain(view.tab_controls())
-                        .collect()
-                } else {
-                    view.tab_controls().collect()
+                let old = pane.view.selection().unwrap_or(0);
+                let next = match key {
+                    2 => old.saturating_sub(1),
+                    3 => old + 1,
+                    4 => old.saturating_sub(pane.view.page_size()),
+                    _ => old + pane.view.page_size(),
                 };
-                let current = controls
-                    .iter()
-                    .position(|handle| *handle == message.hwnd)
-                    .unwrap_or(0);
-                let step = if reverse { controls.len() - 1 } else { 1 };
-                let _ = unsafe { SetFocus(Some(controls[(current + step) % controls.len()])) };
+                pane.view.select(next.min(pane.rows.len() - 1));
             }
-            _ => return false,
+            _ => {}
         }
-        true
     }
 
     fn select(&mut self, index: usize, paste: bool) {
@@ -1052,6 +951,12 @@ impl Desktop {
     }
 
     fn tick(&mut self) {
+        while let Ok(event) = self.shell.events.try_recv() {
+            self.platform_event(event);
+        }
+        while let Ok(event) = self.actions.try_recv() {
+            self.action(event);
+        }
         while let Ok(event) = self.events.try_recv() {
             self.event(event);
         }
@@ -1068,7 +973,8 @@ impl Desktop {
                 Err(error) => tracing::debug!(%error, "could not consume desktop activation"),
             }
         }
-        self.settings.tick();
+        self.settings
+            .tick(self.manager.get_section() == 1 && self.panes[HISTORY].view.visible());
         if self.preferences.tick() {
             self.apply_preferences();
             self.last_refresh = None;
@@ -1090,7 +996,6 @@ impl Desktop {
                 .status("写入剪贴板超时，请重试");
         }
         for (index, pane) in self.panes.iter_mut().enumerate() {
-            pane.view.refresh_scroll_ui();
             if pane.pending_search.is_some_and(|due| now >= due)
                 && self
                     .jobs
@@ -1121,32 +1026,17 @@ impl Desktop {
 
     fn apply_preferences(&mut self) {
         let current = self.shared.read().unwrap().clone();
-        let scale_changed = self.applied.ui_scale_percent != current.ui_scale_percent;
-        let colors_changed = self.applied.appearance != current.appearance
-            || self.applied.accent_rgb != current.accent_rgb;
-        if scale_changed || colors_changed {
-            theme::apply(&current);
-        }
-        if scale_changed {
-            self.shell.refresh_scale();
-            self.settings.refresh_scale();
-            self.preferences.refresh_scale();
-            for pane in &self.panes {
-                pane.view.refresh_scale();
-            }
-        }
-        if colors_changed {
-            self.shell.refresh();
-            self.settings.refresh_theme();
-            self.preferences.refresh_theme();
-            for pane in &self.panes {
-                pane.view.refresh_theme();
-            }
-        }
-        if self.applied.always_on_top != current.always_on_top
-            && self.shell.set_topmost(current.always_on_top)
+        if self.applied.appearance != current.appearance
+            || self.applied.accent_rgb != current.accent_rgb
+            || self.applied.ui_scale_percent != current.ui_scale_percent
         {
-            self.panes[HISTORY].view.set_pin(current.always_on_top);
+            for pane in &self.panes {
+                pane.view.appearance(&current);
+            }
+        }
+        let view = &self.panes[HISTORY].view;
+        if self.applied.always_on_top != current.always_on_top {
+            view.ui().set_pinned(current.always_on_top);
         }
         if !self.override_hotkey && self.applied.hotkey != current.hotkey {
             if self.registration.hotkey {
@@ -1211,14 +1101,15 @@ impl Desktop {
                     }
                 }
             }
-            if let Some(hash) = pane
+            let detail = pane
                 .view
                 .selection()
                 .and_then(|index| pane.rows.get(index))
                 .and_then(|row| row.image_hash)
                 .filter(|_| pane.view.has_detail())
-            {
-                let key = Key::Detail(hash);
+                .map(Key::Detail);
+            pane.view.detail(detail.as_ref());
+            if let Some(key) = detail {
                 if !self.images_pending.contains(&key)
                     && cache.get(&key).is_none()
                     && self.image_jobs.try_send(key.clone()).is_ok()
@@ -1243,7 +1134,7 @@ impl Desktop {
                         {
                             Self::result_status(pane, index, &self.hotkey_note);
                         }
-                    } else if unsafe { IsWindowVisible(pane.view.hwnd) }.as_bool() {
+                    } else if pane.view.visible_history() {
                         pane.pending_search
                             .get_or_insert_with(|| Instant::now() + SEARCH_DELAY);
                     }
@@ -1356,7 +1247,7 @@ impl Desktop {
     }
 
     fn close_panel(&mut self, clipboard_sequence: Option<u32>) {
-        let quick = self.panes[QUICK].view.hwnd;
+        let quick = self.panes[QUICK].view.hwnd();
         let was_active = unsafe { GetForegroundWindow() } == quick;
         let target = self.target.take().filter(|_| was_active);
         // Hand off activation while the panel still owns it. Hiding first can
@@ -1364,7 +1255,7 @@ impl Desktop {
         if let Some(target) = target {
             target.restore();
         }
-        let _ = unsafe { ShowWindow(quick, SW_HIDE) };
+        self.panes[QUICK].view.hide();
         if let Some(target) = target {
             if clipboard_sequence.is_some() || !target.ready() {
                 let now = Instant::now();
@@ -1393,7 +1284,7 @@ impl Desktop {
             self.restoring = None;
             let pane = &self.panes[QUICK].view;
             pane.status("剪贴板内容已变化，请重新选择");
-            let _ = unsafe { ShowWindow(pane.hwnd, SW_SHOWNOACTIVATE) };
+            pane.show(false);
         } else if pending.target.ready() && (!automatic_paste || focus::keys_released()) {
             let target = pending.target;
             self.restoring = None;
@@ -1414,9 +1305,9 @@ impl Desktop {
         } else if !pending.target.ready() && now >= pending.next {
             let foreground = unsafe { GetForegroundWindow() };
             if !foreground.0.is_null()
-                && foreground != self.panes[QUICK].view.hwnd
+                && foreground != self.panes[QUICK].view.hwnd()
                 && foreground != pending.target.hwnd
-                && foreground != self.shell.hwnd
+                && foreground != self.panes[HISTORY].view.hwnd()
             {
                 self.restoring = None;
                 if automatic_paste {
@@ -1434,7 +1325,7 @@ impl Desktop {
         tracing::info!("clipboard written; automatic paste could not be confirmed");
         let panel = &self.panes[QUICK].view;
         panel.status(MANUAL);
-        let _ = unsafe { ShowWindow(panel.hwnd, SW_SHOWNOACTIVATE) };
+        panel.show(false);
     }
 }
 
@@ -1450,7 +1341,7 @@ fn copy_previews(entries: &[HistoryEntry], pane: usize, filter: usize) -> Vec<Hi
             1 => entry.image.is_none() && entry.file_count.is_none(),
             2 => entry.image.is_some(),
             3 => entry.file_count.is_some(),
-            4 => matches!(clip_type(entry), win::ClipType::Link),
+            4 => view::is_link(entry),
             5 => entry.favorite,
             _ => true,
         })
@@ -1472,18 +1363,6 @@ fn copy_previews(entries: &[HistoryEntry], pane: usize, filter: usize) -> Vec<Hi
             },
         })
         .collect()
-}
-
-fn composing(hwnd: HWND) -> bool {
-    unsafe {
-        let context = ImmGetContext(hwnd);
-        if context.0.is_null() {
-            return false;
-        }
-        let compositing = ImmGetCompositionStringW(context, GCS_COMPSTR, None, 0) > 0;
-        let _ = ImmReleaseContext(hwnd, context);
-        compositing
-    }
 }
 
 #[cfg(test)]

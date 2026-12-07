@@ -5,14 +5,19 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 
 use rookieclip_core::storage::History;
+use slint::{Image, SharedPixelBuffer};
 use windows::core::PCWSTR;
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+};
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
 use windows::Win32::UI::Shell::ExtractIconExW;
-use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, DrawIconEx, DI_NORMAL, HICON};
 
-use super::win;
+use super::platform;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) enum Key {
@@ -23,28 +28,23 @@ pub(super) enum Key {
 
 pub(super) struct App {
     pub name: String,
-    // A private ExtractIconEx handle. It is valid across threads and is released once.
-    icon: isize,
-}
-
-impl App {
-    pub fn icon(&self) -> HICON {
-        HICON(self.icon as *mut _)
-    }
-}
-
-impl Drop for App {
-    fn drop(&mut self) {
-        if self.icon != 0 {
-            let _ = unsafe { DestroyIcon(self.icon()) };
-        }
-    }
+    icon: Option<Bitmap>,
 }
 
 pub(super) struct Bitmap {
-    pub width: i32,
-    pub height: i32,
-    pub pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+}
+
+impl Bitmap {
+    fn image(self) -> Image {
+        Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
+            &self.pixels,
+            self.width,
+            self.height,
+        ))
+    }
 }
 
 pub(super) enum Visual {
@@ -53,8 +53,14 @@ pub(super) enum Visual {
     Missing,
 }
 
+pub(super) enum Cached {
+    App { name: String, icon: Image },
+    Image(Image),
+    Missing,
+}
+
 pub(super) struct Cache {
-    values: HashMap<Key, Visual>,
+    values: HashMap<Key, Cached>,
     order: VecDeque<Key>,
 }
 
@@ -74,10 +80,18 @@ impl Cache {
             }
         }
         self.order.push_back(key.clone());
-        self.values.insert(key, visual);
+        let value = match visual {
+            Visual::App(app) => Cached::App {
+                name: app.name,
+                icon: app.icon.map(Bitmap::image).unwrap_or_default(),
+            },
+            Visual::Bitmap(bitmap) => Cached::Image(bitmap.image()),
+            Visual::Missing => Cached::Missing,
+        };
+        self.values.insert(key, value);
     }
 
-    pub fn get(&self, key: &Key) -> Option<&Visual> {
+    pub fn get(&self, key: &Key) -> Option<&Cached> {
         self.values.get(key)
     }
 }
@@ -93,19 +107,10 @@ pub(super) fn worker(path: &Path, jobs: Receiver<Key>, results: Sender<(Key, Vis
             } {
                 Ok(bitmap) => {
                     let (width, height) = bitmap.dimensions();
-                    let mut pixels = bitmap.into_raw();
-                    for pixel in pixels.as_chunks_mut::<4>().0 {
-                        let alpha = u16::from(pixel[3]);
-                        for channel in &mut pixel[..3] {
-                            *channel =
-                                ((u16::from(*channel) * alpha + 246 * (255 - alpha)) / 255) as u8;
-                        }
-                        pixel.swap(0, 2);
-                    }
                     Visual::Bitmap(Bitmap {
-                        width: width as i32,
-                        height: height as i32,
-                        pixels,
+                        width,
+                        height,
+                        pixels: bitmap.into_raw(),
                     })
                 }
                 Err(_) => Visual::Missing,
@@ -126,9 +131,71 @@ fn application(path: &Path) -> App {
     });
     let mut icon = HICON::default();
     unsafe { ExtractIconExW(PCWSTR(filename.as_ptr()), 0, None, Some(&mut icon), 1) };
-    App {
-        name,
-        icon: icon.0 as isize,
+    let bitmap = if icon.is_invalid() {
+        None
+    } else {
+        let bitmap = icon_bitmap(icon);
+        let _ = unsafe { DestroyIcon(icon) };
+        bitmap
+    };
+    App { name, icon: bitmap }
+}
+
+fn icon_bitmap(icon: HICON) -> Option<Bitmap> {
+    const SIZE: u32 = 24;
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        if dc.is_invalid() {
+            return None;
+        }
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: SIZE as i32,
+                biHeight: -(SIZE as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let bitmap = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0);
+        let result = bitmap.ok().and_then(|bitmap| {
+            let old = SelectObject(dc, bitmap.into());
+            let data =
+                std::slice::from_raw_parts_mut(bits.cast::<u8>(), (SIZE * SIZE * 4) as usize);
+            data.fill(0);
+            let painted =
+                DrawIconEx(dc, 0, 0, icon, SIZE as i32, SIZE as i32, 0, None, DI_NORMAL).is_ok();
+            let pixels = painted.then(|| {
+                let has_alpha = data.chunks_exact(4).any(|pixel| pixel[3] != 0);
+                for pixel in data.chunks_exact_mut(4) {
+                    pixel.swap(0, 2);
+                    if has_alpha {
+                        let alpha = u16::from(pixel[3]);
+                        if alpha != 0 {
+                            for channel in &mut pixel[..3] {
+                                *channel = (u16::from(*channel) * 255 / alpha).min(255) as u8;
+                            }
+                        }
+                    } else if pixel[..3] != [0, 0, 0] {
+                        pixel[3] = 255;
+                    }
+                }
+                data.to_vec()
+            });
+            SelectObject(dc, old);
+            let _ = DeleteObject(bitmap.into());
+            pixels.map(|pixels| Bitmap {
+                width: SIZE,
+                height: SIZE,
+                pixels,
+            })
+        });
+        let _ = DeleteDC(dc);
+        result
     }
 }
 
@@ -174,7 +241,7 @@ fn version_name(filename: &[u16]) -> Option<String> {
         .into_iter()
         .chain([(0x0409, 0x04b0), (0x0409, 0x04e4)])
     {
-        let key = win::wide(&format!(
+        let key = platform::wide(&format!(
             "\\StringFileInfo\\{language:04x}{page:04x}\\FileDescription"
         ));
         if unsafe { VerQueryValueW(data, PCWSTR(key.as_ptr()), &mut address, &mut length) }

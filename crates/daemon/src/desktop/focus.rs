@@ -12,7 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, GUITHREADINFO,
 };
 
-use super::win;
+use super::platform;
 
 #[derive(Clone, Copy)]
 pub(super) struct Target {
@@ -34,7 +34,7 @@ impl Target {
             return None;
         }
         let focus = focused(thread)
-            .filter(|item| win::root(*item) == hwnd)
+            .filter(|item| platform::root(*item) == hwnd)
             .unwrap_or_default();
         Some(Self {
             hwnd,
@@ -81,7 +81,7 @@ impl Target {
             let _ = SetForegroundWindow(self.hwnd);
             if GetForegroundWindow() == self.hwnd
                 && !self.focus.0.is_null()
-                && win::root(self.focus) == self.hwnd
+                && platform::root(self.focus) == self.hwnd
             {
                 let _ = SetFocus(Some(self.focus));
             }
@@ -89,7 +89,7 @@ impl Target {
     }
 }
 
-pub(super) fn activate_panel(hwnd: HWND, search: HWND, target: Option<Target>) {
+pub(super) fn activate_panel(hwnd: HWND, target: Option<Target>) {
     if unsafe { GetForegroundWindow() } == hwnd {
         return;
     }
@@ -99,9 +99,6 @@ pub(super) fn activate_panel(hwnd: HWND, search: HWND, target: Option<Target>) {
     let _attached = Attachment::new(unsafe { GetCurrentThreadId() }, target.thread);
     unsafe {
         let _ = SetForegroundWindow(hwnd);
-        if GetForegroundWindow() == hwnd {
-            let _ = SetFocus(Some(search));
-        }
     }
 }
 

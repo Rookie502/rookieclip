@@ -22,6 +22,7 @@ export global SyncUi {
     in-out property <string> code;
     in property <bool> can-toggle;
     in property <bool> can-discover: true;
+    in property <bool> can-refresh: true;
     in property <bool> can-pair;
     in property <bool> can-manage;
     in property <bool> can-confirm;
@@ -69,6 +70,7 @@ export component SyncBody inherits Rectangle {
                 horizontal-stretch: 1;
                 vertical-alignment: center;
             }
+            ActionButton { label: "刷新"; quiet: true; enabled: SyncUi.can-refresh; activated => { SyncUi.action("refresh"); } }
             ActionButton { label: SyncUi.discovery-label; enabled: SyncUi.can-discover; activated => { SyncUi.action("discover"); } }
         }
         Rectangle {
@@ -89,11 +91,14 @@ export component SyncBody inherits Rectangle {
                         HorizontalLayout {
                             padding: 2 * Theme.unit;
                             spacing: 2 * Theme.unit;
-                            Rectangle {
-                                width: 7px;
-                                height: 7px;
-                                border-radius: 4px;
-                                background: device.online ? Theme.active : Theme.muted;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 7px;
+                                    height: 7px;
+                                    border-radius: 4px;
+                                    background: device.online ? Theme.active : Theme.muted;
+                                }
                             }
                             VerticalLayout {
                                 horizontal-stretch: 1;

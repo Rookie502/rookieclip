@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -11,31 +12,12 @@ use std::time::{Duration, Instant};
 use rookieclip_core::discovery::tailscale;
 use rookieclip_core::storage::History;
 use rookieclip_core::Result;
-use windows::core::w;
-use windows::Win32::Foundation::{HINSTANCE, HWND, WPARAM};
-use windows::Win32::System::SystemServices::{SS_CENTER, SS_ENDELLIPSIS};
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
-use windows::Win32::UI::WindowsAndMessaging::*;
+use slint::{ComponentHandle, VecModel};
 
-use super::win;
+use super::{DeviceRow, ManagerWindow, SyncUi};
 use crate::sync::{self, PairRole, Report, State};
 
-const DEVICES: i32 = 201;
-const REFRESH: i32 = 202;
-const HOST: i32 = 203;
-const JOIN: i32 = 204;
-const CODE: i32 = 205;
-const CONFIRM: i32 = 206;
-const CANCEL: i32 = 207;
-const TOGGLE: i32 = 208;
-const NOTICE: i32 = 210;
-const SYNC_STATUS: i32 = 211;
-const DISCOVER: i32 = 212;
-const ALIAS: i32 = 213;
-const RENAME: i32 = 214;
-const UNPAIR: i32 = 215;
 const REFRESH_RATE: Duration = Duration::from_secs(5);
-const EDIT_LIMIT: u32 = 0x00c5;
 
 #[derive(Clone, PartialEq, Eq)]
 struct Device {
@@ -297,9 +279,7 @@ struct Pairing {
 }
 
 pub(super) struct Page {
-    pub hwnd: HWND,
-    items: win::SettingsControls,
-    frame: Box<win::Frame>,
+    ui: ManagerWindow,
     rows: Vec<Device>,
     discovered: Vec<Device>,
     show_unpaired: bool,
@@ -309,213 +289,110 @@ pub(super) struct Page {
     pending_refresh: bool,
     busy: bool,
     pairing: Option<Pairing>,
+    unpair: Option<String>,
     last_refresh: Option<Instant>,
     last_presentation: (String, String),
 }
 
 impl Page {
     pub fn new(
-        instance: HINSTANCE,
-        owner: HWND,
+        ui: ManagerWindow,
         path: PathBuf,
         report: Report,
         requests: Sender<sync::Request>,
-    ) -> Result<Self> {
-        let hwnd = unsafe {
-            CreateWindowExW(
-                WS_EX_CONTROLPARENT,
-                win::CLASS,
-                w!("RookieClip 设置"),
-                WS_CHILD | WS_CLIPCHILDREN | WS_VSCROLL,
-                0,
-                0,
-                0,
-                0,
-                Some(owner),
-                None,
-                Some(instance),
-                None,
-            )?
-        };
-        let create = || -> Result<Self> {
-            let control = |class, label, style, id| {
-                win::make_control(hwnd, instance, class, label, style, id)
-            };
-            let label = |label| control(w!("STATIC"), label, WINDOW_STYLE(0), 0);
-            let button =
-                |label, id| control(w!("BUTTON"), label, WS_TABSTOP | win::OWNER_BUTTON, id);
-            let items = win::SettingsControls {
-                title: label(w!("设备与同步"))?,
-                devices_label: label(w!("已配对设备"))?,
-                tailnet: label(w!("正在读取 Tailscale…"))?,
-                devices: control(
-                    w!("LISTBOX"),
-                    w!(""),
-                    WS_TABSTOP | WS_VSCROLL | win::OWNER_LIST,
-                    DEVICES,
-                )?,
-                devices_empty: control(
-                    w!("STATIC"),
-                    w!("暂无已配对设备"),
-                    WINDOW_STYLE(SS_CENTER.0),
-                    0,
-                )?,
-                refresh: button(w!("刷新设备"), REFRESH)?,
-                discover: button(w!("发现设备"), DISCOVER)?,
-                alias: control(w!("EDIT"), w!(""), WS_TABSTOP, ALIAS)?,
-                rename: button(w!("保存备注"), RENAME)?,
-                unpair: button(w!("解除配对"), UNPAIR)?,
-                host: button(w!("生成配对码"), HOST)?,
-                code: control(
-                    w!("EDIT"),
-                    w!(""),
-                    WS_TABSTOP | WINDOW_STYLE(ES_NUMBER as u32),
-                    CODE,
-                )?,
-                join: button(w!("加入配对"), JOIN)?,
-                confirm: button(w!("确认一致"), CONFIRM)?,
-                cancel: button(w!("取消"), CANCEL)?,
-                notice: control(
-                    w!("STATIC"),
-                    w!("选择对方设备。一端生成配对码，另一端输入。"),
-                    WINDOW_STYLE(0),
-                    NOTICE,
-                )?,
-                sync_label: label(w!("剪贴板同步"))?,
-                pair_label: label(w!("配对设备"))?,
-                status: control(
-                    w!("STATIC"),
-                    w!("同步已关闭"),
-                    WINDOW_STYLE(SS_ENDELLIPSIS.0),
-                    SYNC_STATUS,
-                )?,
-                toggle: button(w!("开启同步"), TOGGLE)?,
-                activity: label(w!(""))?,
-            };
-            unsafe { SendMessageW(items.code, EDIT_LIMIT, Some(WPARAM(6)), None) };
-            win::cue(items.code, w!("6 位码"));
-            unsafe { SendMessageW(items.alias, EDIT_LIMIT, Some(WPARAM(80)), None) };
-            win::cue(items.alias, w!("设备备注，留空恢复设备名"));
-            let (commands, actions) = mpsc::channel();
-            let (updates, events) = mpsc::channel();
-            let thread_report = report.clone();
-            thread::Builder::new()
-                .name("device-settings".into())
-                .spawn(move || worker(path, thread_report, requests, actions, updates))?;
-            let frame = win::Frame::settings(hwnd, items);
-            Ok(Self {
-                hwnd,
-                items,
-                frame,
-                rows: Vec::new(),
-                discovered: Vec::new(),
-                show_unpaired: false,
-                report,
-                actions: commands,
-                updates: events,
-                pending_refresh: false,
-                busy: false,
-                pairing: None,
-                last_refresh: None,
-                last_presentation: (String::new(), String::new()),
-            })
-        };
-        let page = create();
-        if page.is_err() {
-            let _ = unsafe { DestroyWindow(hwnd) };
-        }
-        page
+    ) -> io::Result<Self> {
+        let (actions, work) = mpsc::channel();
+        let (updates, replies) = mpsc::channel();
+        let worker_report = report.clone();
+        thread::Builder::new()
+            .name("sync-settings".into())
+            .spawn(move || worker(path, worker_report, requests, work, updates))?;
+        ui.global::<SyncUi>().set_local("正在读取本机状态…".into());
+        Ok(Self {
+            ui,
+            rows: Vec::new(),
+            discovered: Vec::new(),
+            show_unpaired: false,
+            report,
+            actions,
+            updates: replies,
+            pending_refresh: false,
+            busy: false,
+            pairing: None,
+            unpair: None,
+            last_refresh: None,
+            last_presentation: (String::new(), String::new()),
+        })
+    }
+
+    fn page(&self) -> SyncUi<'_> {
+        self.ui.global::<SyncUi>()
     }
 
     pub fn open(&mut self) {
-        let _ = unsafe { ShowWindow(self.hwnd, SW_SHOWNA) };
         self.request_refresh();
         self.present();
     }
 
-    pub fn scroll(&self, message: &MSG) -> bool {
-        if message.hwnd == self.items.devices || message.hwnd == self.hwnd {
-            return false;
-        }
-        win::wheel(self.hwnd, message);
-        true
+    pub fn select(&mut self, index: i32) {
+        self.page().set_selection(index);
+        self.unpair = None;
+        self.page().set_confirm_unpair("".into());
+        self.load_alias();
+        self.buttons();
     }
 
-    pub fn refresh_theme(&self) {
-        self.frame.refresh_theme();
-    }
-
-    pub fn refresh_scale(&self) {
-        self.frame.refresh_scale();
-    }
-
-    pub fn close(&mut self) {
-        self.cancel_pairing();
-        let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
-    }
-
-    pub fn command(&mut self, word: usize) {
-        let id = (word & 0xffff) as i32;
-        let notice = word >> 16;
-        if id == DEVICES || id == CODE || id == ALIAS {
-            if id == DEVICES {
-                self.load_alias();
-            }
-            self.buttons();
-            return;
-        }
-        if notice != BN_CLICKED as usize {
-            return;
-        }
-        match id {
-            REFRESH => self.request_refresh(),
-            DISCOVER => {
+    pub fn action(&mut self, name: &str) {
+        match name {
+            "refresh" => self.request_refresh(),
+            "discover" if !self.busy => {
                 self.show_unpaired = !self.show_unpaired;
                 self.render_rows();
                 if self.show_unpaired {
                     self.request_refresh();
                 }
             }
-            RENAME if !self.busy => {
+            "alias" if !self.busy => {
                 if let Some(device) = self.selected().filter(|device| device.paired) {
                     self.busy = self
                         .actions
                         .send(Action::Rename {
                             id: device.id.clone(),
                             host: device.host_name.clone(),
-                            alias: win::text(self.items.alias),
+                            alias: self.page().get_alias().into(),
                         })
                         .is_ok();
                 }
             }
-            UNPAIR if !self.busy => {
+            "unpair" if !self.busy => {
                 if let Some(device) = self.selected().filter(|device| device.paired) {
-                    let message = win::wide(&format!("解除与 {} 的配对？", device.name()));
-                    if unsafe {
-                        MessageBoxW(
-                            Some(self.hwnd),
-                            windows::core::PCWSTR(message.as_ptr()),
-                            w!("解除配对"),
-                            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
-                        )
-                    } == IDYES
-                    {
-                        self.busy = self.actions.send(Action::Unpair(device.id.clone())).is_ok();
-                    }
+                    let name = device.name().into();
+                    self.unpair = Some(device.id.clone());
+                    self.page().set_confirm_unpair(name);
                 }
             }
-            HOST | JOIN if !self.busy => self.start_pairing(id == HOST),
-            CONFIRM => {
+            "cancel-unpair" => {
+                self.unpair = None;
+                self.page().set_confirm_unpair("".into());
+            }
+            "confirm-unpair" if !self.busy => {
+                if let Some(id) = self.unpair.take() {
+                    self.page().set_confirm_unpair("".into());
+                    self.busy = self.actions.send(Action::Unpair(id)).is_ok();
+                }
+            }
+            "host" | "join" if !self.busy => self.start_pairing(name == "host"),
+            "confirm" => {
                 if let Some(pairing) = &mut self.pairing {
                     if pairing.checking {
                         pairing.checking = false;
                         let _ = pairing.reply.send(true);
-                        win::set_text(self.items.notice, "已确认，正在等待对方…");
+                        self.page().set_message("已确认，正在等待对方…".into());
                     }
                 }
             }
-            CANCEL => self.cancel_pairing(),
-            TOGGLE if !self.busy => {
+            "cancel" => self.cancel_pairing(),
+            "toggle" if !self.busy => {
                 let enable = !matches!(*self.report.lock().unwrap(), State::Running(..));
                 self.busy = self.actions.send(Action::Toggle(enable)).is_ok();
             }
@@ -525,10 +402,8 @@ impl Page {
     }
 
     fn selected(&self) -> Option<&Device> {
-        let index = unsafe { SendMessageW(self.items.devices, LB_GETCURSEL, None, None) }.0;
-        usize::try_from(index)
-            .ok()
-            .and_then(|index| self.rows.get(index))
+        let index = usize::try_from(self.page().get_selection()).ok()?;
+        self.rows.get(index)
     }
 
     fn start_pairing(&mut self, host: bool) {
@@ -542,7 +417,12 @@ impl Page {
         let role = if host {
             PairRole::Host
         } else {
-            PairRole::Join(win::text(self.items.code))
+            let code = self.page().get_code();
+            if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
+                self.page().set_message("请输入六位数字配对码".into());
+                return;
+            }
+            PairRole::Join(code.into())
         };
         let (send, reply) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -562,13 +442,13 @@ impl Page {
                 checking: false,
             });
             self.busy = true;
-            win::set_text(
-                self.items.notice,
+            self.page().set_message(
                 if host {
                     "正在生成配对码…"
                 } else {
                     "正在连接对方…"
-                },
+                }
+                .into(),
             );
         }
     }
@@ -578,7 +458,7 @@ impl Page {
             pairing.cancelled.store(true, Ordering::Release);
             pairing.checking = false;
             let _ = pairing.reply.send(false);
-            win::set_text(self.items.notice, "正在取消配对…");
+            self.page().set_message("正在取消配对…".into());
             self.buttons();
         }
     }
@@ -590,38 +470,38 @@ impl Page {
         }
     }
 
-    pub fn tick(&mut self) {
+    pub fn tick(&mut self, visible: bool) {
         while let Ok(update) = self.updates.try_recv() {
             match update {
                 Update::Devices(result) => {
                     self.pending_refresh = false;
                     match result {
                         Ok(discovery) => self.render(discovery),
-                        Err(error) => {
-                            win::set_text(self.items.tailnet, &format!("无法读取设备：{error}"))
-                        }
+                        Err(error) => self
+                            .page()
+                            .set_local(format!("无法读取设备：{error}").into()),
                     }
                 }
-                Update::Invitation(text) => win::set_text(self.items.notice, &text),
+                Update::Invitation(text) => self.page().set_message(text.into()),
                 Update::Check(text) => {
                     if let Some(pairing) = &mut self.pairing {
                         if !pairing.cancelled.load(Ordering::Acquire) {
                             pairing.checking = true;
-                            win::set_text(self.items.notice, &text);
+                            self.page().set_message(text.into());
                         }
                     }
                 }
                 Update::Finished(text) => {
                     self.busy = false;
                     if self.pairing.take().is_some() {
-                        win::set_text(self.items.code, "");
+                        self.page().set_code("".into());
                     }
-                    win::set_text(self.items.notice, &text);
+                    self.page().set_message(text.into());
                     self.request_refresh();
                 }
             }
         }
-        if unsafe { IsWindowVisible(self.hwnd) }.as_bool() {
+        if visible {
             if self
                 .last_refresh
                 .is_none_or(|then| then.elapsed() >= REFRESH_RATE)
@@ -633,18 +513,17 @@ impl Page {
     }
 
     fn render(&mut self, discovery: Discovery) {
-        win::set_text(
-            self.items.tailnet,
-            &match discovery.local {
+        self.page().set_local(
+            match discovery.local {
                 Ok(address) => format!("{}  ·  {address}", discovery.name),
                 Err(error) => error,
-            },
+            }
+            .into(),
         );
-        if self.discovered == discovery.devices {
-            return;
+        if self.discovered != discovery.devices {
+            self.discovered = discovery.devices;
+            self.render_rows();
         }
-        self.discovered = discovery.devices;
-        self.render_rows();
     }
 
     fn render_rows(&mut self) {
@@ -664,45 +543,58 @@ impl Page {
                     .position(|device| device.paired && device.online)
             })
             .or_else(|| (!self.rows.is_empty()).then_some(0));
-        self.frame.set_devices(
-            self.rows
-                .iter()
-                .map(|device| win::DeviceRow {
-                    name: device.name().to_owned(),
-                    address: device
-                        .address
-                        .map_or_else(|| "暂无地址".into(), |ip| ip.to_string()),
-                    online: device.online,
-                    paired: device.paired,
-                })
-                .collect(),
-            next,
+        self.page().set_devices(
+            Rc::new(VecModel::from(
+                self.rows
+                    .iter()
+                    .map(|device| DeviceRow {
+                        name: device.name().into(),
+                        address: device
+                            .address
+                            .map_or_else(|| "暂无地址".into(), |ip| ip.to_string().into()),
+                        status: format!(
+                            "{} · {}",
+                            if device.paired {
+                                "已配对"
+                            } else {
+                                "未配对"
+                            },
+                            if device.online { "在线" } else { "离线" }
+                        )
+                        .into(),
+                        online: device.online,
+                        paired: device.paired,
+                    })
+                    .collect::<Vec<_>>(),
+            ))
+            .into(),
         );
-        if selected.as_ref() != self.selected().map(|device| &device.id) {
+        let previous = self.page().get_selection();
+        let next = next.map_or(-1, |index| index as i32);
+        self.page().set_selection(next);
+        if previous != next || selected.as_ref() != self.selected().map(|device| &device.id) {
             self.load_alias();
         }
-        let undiscovered = self
+        let count = self
             .discovered
             .iter()
             .filter(|device| !device.paired)
             .count();
-        win::set_text(
-            self.items.discover,
-            &if self.show_unpaired {
-                "收起未配对设备".into()
-            } else {
-                format!("发现设备  ({undiscovered})")
-            },
-        );
+        self.page().set_discovery_label(if self.show_unpaired {
+            "收起未配对设备".into()
+        } else {
+            format!("发现设备 ({count})").into()
+        });
     }
 
     fn load_alias(&self) {
-        let alias = self
-            .selected()
-            .filter(|device| device.paired)
-            .and_then(|device| device.alias.as_deref())
-            .unwrap_or("");
-        win::set_text(self.items.alias, alias);
+        self.page().set_alias(
+            self.selected()
+                .filter(|device| device.paired)
+                .and_then(|device| device.alias.as_deref())
+                .unwrap_or_default()
+                .into(),
+        );
     }
 
     fn device_name(&self, id: &str) -> &str {
@@ -733,62 +625,42 @@ impl Page {
                     .unwrap_or_else(|| "本次尚无接收记录".into());
                 (
                     format!("正在监听  {address}:47820"),
-                    format!("{sent}\r\n{received}"),
+                    format!("{sent}\n{received}"),
                     "关闭同步",
                 )
             }
         };
         if self.last_presentation != (status.clone(), activity.clone()) {
-            win::set_text(self.items.status, &status);
-            win::set_text(self.items.activity, &activity);
-            win::set_text(self.items.toggle, toggle);
+            self.page().set_status(status.clone().into());
+            self.page().set_activity(activity.clone().into());
+            self.page().set_toggle_label(toggle.into());
+            self.page().set_syncing(toggle == "关闭同步");
             self.last_presentation = (status, activity);
         }
         self.buttons();
     }
 
     fn buttons(&self) {
-        let available = !self.busy
-            && self
-                .selected()
-                .is_some_and(|device| device.online && !device.paired);
-        let paired = !self.busy && self.selected().is_some_and(|device| device.paired);
-        let pairing = self.pairing.as_ref();
-        let sync_starting = matches!(*self.report.lock().unwrap(), State::Starting);
-        let code_valid = {
-            let code = win::text(self.items.code);
-            code.len() == 6 && code.bytes().all(|byte| byte.is_ascii_digit())
-        };
-        for (item, enabled) in [
-            (self.items.refresh, !self.busy && !self.pending_refresh),
-            (self.items.host, available),
-            (self.items.join, available && code_valid),
-            (self.items.code, available),
-            (self.items.discover, !self.busy),
-            (self.items.alias, paired),
-            (self.items.rename, paired),
-            (self.items.unpair, paired),
-            (
-                self.items.confirm,
-                pairing.is_some_and(|pair| pair.checking),
-            ),
-            (
-                self.items.cancel,
-                pairing.is_some_and(|pair| !pair.cancelled.load(Ordering::Acquire)),
-            ),
-            (self.items.toggle, !self.busy && !sync_starting),
-        ] {
-            let enabled_now = unsafe { IsWindowEnabled(item) }.as_bool();
-            if enabled_now != enabled {
-                let _ = unsafe { EnableWindow(item, enabled) };
-            }
-        }
+        let page = self.page();
+        let pair = self.pairing.as_ref();
+        let starting = matches!(*self.report.lock().unwrap(), State::Starting);
+        page.set_can_discover(!self.busy);
+        page.set_can_refresh(!self.busy && !self.pending_refresh);
+        page.set_can_toggle(!self.busy && !starting);
+        page.set_can_manage(!self.busy && self.selected().is_some_and(|device| device.paired));
+        page.set_can_pair(
+            !self.busy
+                && self
+                    .selected()
+                    .is_some_and(|device| device.online && !device.paired),
+        );
+        page.set_can_confirm(pair.is_some_and(|pair| pair.checking));
+        page.set_can_cancel(pair.is_some_and(|pair| !pair.cancelled.load(Ordering::Acquire)));
     }
 }
 
 impl Drop for Page {
     fn drop(&mut self) {
         self.cancel_pairing();
-        let _ = unsafe { DestroyWindow(self.hwnd) };
     }
 }

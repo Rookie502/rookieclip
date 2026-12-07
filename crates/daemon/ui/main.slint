@@ -16,6 +16,7 @@ export component ManagerWindow inherits Window {
     preferred-height: 680px;
     min-width: 355px;
     min-height: 345px;
+    always-on-top: HistoryUi.pinned;
     in-out property <int> section;
     callback navigate(int);
     private property <[string]> sections: ["历史记录", "同步", "常规", "储存", "隐私", "关于"];

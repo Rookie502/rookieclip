@@ -94,7 +94,4 @@ function Write-Icon($name, [xml] $source, [string] $color, [bool] $brand) {
 }
 
 [xml]$clipboard = Get-Content -Raw -LiteralPath (Join-Path $vendor 'clipboard-check.svg')
-[xml]$settings = Get-Content -Raw -LiteralPath (Join-Path $vendor 'settings.svg')
 Write-Icon 'rookieclip' $clipboard '' $true
-Write-Icon 'settings-ink' $settings '#242424' $false
-Write-Icon 'settings-snow' $settings '#F5F5F5' $false

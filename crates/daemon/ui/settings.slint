@@ -1,4 +1,4 @@
-import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { AboutSlint, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
 import { ActionButton, Meter, Note, SectionTitle, StatusBar, Theme } from "design.slint";
 
 export struct SettingRow {
@@ -50,6 +50,7 @@ component PreferenceRow inherits VerticalLayout {
             Note { text: root.field.description; }
         }
         VerticalLayout {
+            width: 31 * Theme.unit;
             alignment: center;
             if root.field.editor == 0 : ActionButton {
                 label: root.field.value == "true" ? "已开启" : "已关闭";
@@ -96,6 +97,7 @@ export component PreferencesBody inherits Rectangle {
                 y: 0;
                 width: min(root.width - 8 * Theme.unit, 710px);
                 spacing: 2 * Theme.unit;
+                alignment: start;
                 if root.section == 3 : Rectangle {
                     background: Theme.surface;
                     border-width: 1px;
@@ -177,12 +179,7 @@ export component PreferencesBody inherits Rectangle {
                         ActionButton { label: "项目主页"; activated => { PreferencesUi.action("project"); } }
                         Rectangle { horizontal-stretch: 1; }
                     }
-                    Note { text: "界面由 Slint 构建"; }
-                    ActionButton {
-                        label: "Made with Slint";
-                        horizontal-stretch: 0;
-                        activated => { PreferencesUi.action("slint"); }
-                    }
+                    AboutSlint { horizontal-stretch: 0; }
                 }
             }
         }

@@ -75,6 +75,7 @@ export component Note inherits Text {
 export component StatusBar inherits Rectangle {
     in property <string> message;
     min-height: 8 * Theme.unit;
+    vertical-stretch: 0;
     background: Theme.rail;
     Note {
         x: 3 * Theme.unit;
@@ -92,6 +93,7 @@ export component Meter inherits VerticalLayout {
     in property <string> value;
     in property <float> fraction;
     in property <bool> limited;
+    vertical-stretch: 0;
     spacing: Theme.unit;
     Text { text: root.label; color: Theme.ink; font-size: Theme.body; font-weight: 600; }
     Rectangle {

@@ -1,5 +1,5 @@
 import { Palette } from "std-widgets.slint";
-import { ActionButton, Theme } from "design.slint";
+import { ActionButton, Rule, Theme } from "design.slint";
 import { HistoryBody, HistoryUi, ClipRow } from "history.slint";
 import { PreferencesBody, PreferencesUi, SettingRow } from "settings.slint";
 import { SyncBody, SyncUi, DeviceRow } from "sync.slint";
@@ -20,7 +20,7 @@ export component ManagerWindow inherits Window {
     in-out property <int> section;
     callback navigate(int);
     private property <[string]> sections: ["历史记录", "同步", "常规", "储存", "隐私", "关于"];
-    private property <bool> narrow: self.width < 590px;
+    private property <bool> narrow: self.width < 590px * max(1, Theme.scale);
     public function focus-search() { if (root.section == 0) { history.search-focus(); } }
     private property <bool> dark: Theme.dark;
     changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
@@ -36,11 +36,13 @@ export component ManagerWindow inherits Window {
             height: root.narrow ? 42px : 0px;
             visible: root.narrow;
             background: Theme.rail;
+            Rule { y: parent.height - self.height; }
             HorizontalLayout {
                 spacing: 2px;
                 padding: 5px;
                 for label[index] in root.sections : ActionButton {
-                    label: label;
+                    label: index == 0 && root.width < 380px * max(1, Theme.scale) ? "历史" : label;
+                    accessible-name: label;
                     min-width: 0;
                     horizontal-stretch: 1;
                     selected: root.section == index;
@@ -52,24 +54,40 @@ export component ManagerWindow inherits Window {
         HorizontalLayout {
             vertical-stretch: 1;
             Rectangle {
-                width: root.narrow ? 0px : 136px * Theme.scale;
+                width: root.narrow ? 0px : 148px * Theme.scale;
                 visible: !root.narrow;
                 background: Theme.rail;
                 VerticalLayout {
                     padding: 3 * Theme.unit;
                     spacing: Theme.unit;
-                    Text {
-                        text: "RookieClip";
+                    HorizontalLayout {
                         height: 12 * Theme.unit;
-                        font-size: Theme.title;
-                        color: Theme.ink;
-                        font-weight: 750;
-                        vertical-alignment: center;
+                        spacing: 2 * Theme.unit;
+                        padding-left: Theme.unit;
+                        VerticalLayout {
+                            width: 6 * Theme.unit;
+                            alignment: center;
+                            Image {
+                                width: 6 * Theme.unit;
+                                height: 6 * Theme.unit;
+                                source: @image-url("../resources/rookieclip.png");
+                                image-fit: contain;
+                            }
+                        }
+                        Text {
+                            text: "RookieClip";
+                            font-size: 16px * Theme.scale;
+                            color: Theme.ink;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
                     }
+                    Rule {}
                     for label[index] in root.sections : ActionButton {
                         label: label;
                         selected: root.section == index;
                         quiet: true;
+                        leading: true;
                         activated => { root.section = index; root.navigate(index); }
                     }
                     Rectangle { vertical-stretch: 1; }

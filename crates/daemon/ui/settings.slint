@@ -1,5 +1,5 @@
 import { AboutSlint, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
-import { ActionButton, Meter, Note, SectionTitle, StatusBar, Theme } from "design.slint";
+import { ActionButton, Meter, Note, Rule, SectionTitle, StatusBar, Theme } from "design.slint";
 
 export struct SettingRow {
     id: int,
@@ -32,14 +32,17 @@ export global PreferencesUi {
 
 component PreferenceRow inherits VerticalLayout {
     in property <SettingRow> field;
-    spacing: Theme.unit;
     HorizontalLayout {
-        min-height: 54px * Theme.scale;
+        min-height: 52px * Theme.scale;
+        padding-top: Theme.unit;
+        padding-bottom: Theme.unit;
+        padding-left: 2 * Theme.unit;
+        padding-right: 2 * Theme.unit;
         spacing: 3 * Theme.unit;
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
-            spacing: Theme.unit;
+            spacing: Theme.unit / 2;
             Text {
                 text: root.field.label;
                 color: Theme.ink;
@@ -54,6 +57,10 @@ component PreferenceRow inherits VerticalLayout {
             alignment: center;
             if root.field.editor == 0 : ActionButton {
                 label: root.field.value == "true" ? "已开启" : "已关闭";
+                accessible-name: root.field.label;
+                accessible-role: switch;
+                toggle: true;
+                quiet: true;
                 selected: root.field.value == "true";
                 enabled: !PreferencesUi.busy;
                 activated => { PreferencesUi.edit(root.field.id, root.field.value == "true" ? "false" : "true"); }
@@ -77,26 +84,41 @@ component PreferenceRow inherits VerticalLayout {
             }
         }
     }
-    Rectangle { height: 1px; background: Theme.line; }
+    Rule {}
 }
 
 export component PreferencesBody inherits Rectangle {
     in property <int> section;
     private property <[string]> titles: ["", "", "常规", "储存", "隐私", "关于"];
     private property <bool> confirm-clear;
+    pure function group(id: int) -> string {
+        return id == 0 ? "启动与托盘"
+            : id == 3 ? "快捷面板与显示"
+            : id == 9 ? "保留策略"
+            : id == 12 ? "本机记录"
+            : id == 16 ? "同步限制"
+            : id == 19 ? "敏感内容"
+            : id == 21 ? "采集过滤"
+            : id == 25 ? "运行状态"
+            : "";
+    }
+    changed section => { root.confirm-clear = false; }
     background: Theme.canvas;
     VerticalLayout {
-        padding: 4 * Theme.unit;
+        x: 4 * Theme.unit;
+        y: 4 * Theme.unit;
+        width: min(parent.width - 8 * Theme.unit, 740px * Theme.scale);
+        height: parent.height - 8 * Theme.unit;
         spacing: 3 * Theme.unit;
         SectionTitle { text: root.titles[root.section]; }
         ScrollView {
             vertical-stretch: 1;
             content-width: self.visible-width;
+            horizontal-scrollbar-policy: always-off;
             VerticalLayout {
                 x: 0;
                 y: 0;
-                width: min(root.width - 8 * Theme.unit, 710px);
-                spacing: 2 * Theme.unit;
+                width: parent.width - 3 * Theme.unit;
                 alignment: start;
                 if root.section == 3 : Rectangle {
                     background: Theme.surface;
@@ -118,11 +140,12 @@ export component PreferencesBody inherits Rectangle {
                             fraction: PreferencesUi.count-fraction;
                             limited: PreferencesUi.count-limited;
                         }
-                        Rectangle { height: 1px; background: Theme.line; }
+                        Rule {}
                         Note { text: PreferencesUi.physical-size; }
                     }
                 }
                 if root.section == 3 : HorizontalLayout {
+                    padding-top: 2 * Theme.unit;
                     spacing: Theme.unit;
                     ActionButton { label: "压缩数据库"; enabled: !PreferencesUi.busy; activated => { PreferencesUi.action("compact"); } }
                     ActionButton { label: "清空历史"; enabled: !PreferencesUi.busy; activated => { root.confirm-clear = true; } }
@@ -136,7 +159,7 @@ export component PreferencesBody inherits Rectangle {
                     VerticalLayout {
                         padding: 2 * Theme.unit;
                         spacing: 2 * Theme.unit;
-                            Note { text: "清空此设备的剪贴板历史？此操作无法撤销。"; color: Theme.warning; }
+                        Note { text: "清空此设备的剪贴板历史？此操作无法撤销。"; color: Theme.warning; }
                         HorizontalLayout {
                             spacing: Theme.unit;
                             ActionButton { label: "取消"; activated => { root.confirm-clear = false; } }
@@ -150,35 +173,54 @@ export component PreferencesBody inherits Rectangle {
                         }
                     }
                 }
-                for field in PreferencesUi.fields : PreferenceRow {
-                    field: field;
+                for field in PreferencesUi.fields : VerticalLayout {
+                    if root.group(field.id) != "" : VerticalLayout {
+                        padding-top: 3 * Theme.unit;
+                        padding-bottom: Theme.unit;
+                        SectionTitle { text: root.group(field.id); font-size: Theme.body; }
+                    }
+                    PreferenceRow { field: field; }
                 }
                 if root.section == 5 : VerticalLayout {
-                    spacing: 3 * Theme.unit;
-                    HorizontalLayout {
-                        spacing: 3 * Theme.unit;
-                        Image {
-                            width: 52px;
-                            height: 52px;
-                            source: @image-url("../resources/rookieclip.png");
-                            image-fit: contain;
-                        }
+                    spacing: 4 * Theme.unit;
+                    Rectangle {
+                        background: Theme.surface;
+                        border-radius: Theme.radius;
+                        border-width: 1px;
+                        border-color: Theme.line;
                         VerticalLayout {
-                            alignment: center;
-                            spacing: Theme.unit;
-                            SectionTitle { text: "RookieClip"; }
-                            Note { text: PreferencesUi.version + "  ·  Windows  ·  MIT"; }
+                            padding: 3 * Theme.unit;
+                            spacing: 3 * Theme.unit;
+                            HorizontalLayout {
+                                spacing: 3 * Theme.unit;
+                                Image {
+                                    width: 12 * Theme.unit;
+                                    height: 12 * Theme.unit;
+                                    source: @image-url("../resources/rookieclip.png");
+                                    image-fit: contain;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: Theme.unit;
+                                    SectionTitle { text: "RookieClip"; }
+                                    Note { text: PreferencesUi.version + "  ·  Windows  ·  MIT"; }
+                                }
+                            }
+                            Note { text: "本地优先的跨设备剪贴板。历史和接收文件保存在本机。"; }
                         }
                     }
-                    Note { text: "本地优先的跨设备剪贴板。历史和接收文件保存在本机。"; }
-                    Note { text: "数据目录"; }
-                    Text { text: PreferencesUi.data-path; color: Theme.ink; wrap: word-wrap; font-size: Theme.body; }
-                    HorizontalLayout {
-                        spacing: Theme.unit;
-                        ActionButton { label: "打开目录"; activated => { PreferencesUi.action("folder"); } }
-                        ActionButton { label: "项目主页"; activated => { PreferencesUi.action("project"); } }
-                        Rectangle { horizontal-stretch: 1; }
+                    VerticalLayout {
+                        spacing: 2 * Theme.unit;
+                        SectionTitle { text: "数据目录"; font-size: Theme.body; }
+                        Text { text: PreferencesUi.data-path; color: Theme.muted; wrap: char-wrap; font-size: Theme.body; }
+                        HorizontalLayout {
+                            spacing: Theme.unit;
+                            ActionButton { label: "打开目录"; activated => { PreferencesUi.action("folder"); } }
+                            ActionButton { label: "项目主页"; activated => { PreferencesUi.action("project"); } }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
                     }
+                    Rule {}
                     HorizontalLayout {
                         AboutSlint { width: 180px; height: 110px; }
                         Rectangle { horizontal-stretch: 1; }
@@ -196,7 +238,9 @@ export component PreferencesBody inherits Rectangle {
                 Rectangle { horizontal-stretch: 1; }
             }
         }
+        if root.section != 5 : Rule {}
         if root.section != 5 : HorizontalLayout {
+            padding-right: 3 * Theme.unit;
             spacing: Theme.unit;
             StatusBar { message: PreferencesUi.status; horizontal-stretch: 1; }
             ActionButton {

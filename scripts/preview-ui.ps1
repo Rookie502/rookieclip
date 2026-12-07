@@ -7,7 +7,7 @@ param(
     [string] $Theme = 'light',
     [ValidatePattern('^[0-9]{3,4}x[0-9]{3,4}$')]
     [string] $Size,
-    [ValidateSet('mixed','empty','many','missing','offline','near-limit','unlimited')]
+    [ValidateSet('mixed','empty','many','missing','offline','near-limit','unlimited','long')]
     [string] $Scenario = 'mixed',
     [string] $Viewer,
     [switch] $Live,
@@ -56,6 +56,12 @@ if ($Scenario -eq 'empty') { $clips = @() }
 if ($Scenario -eq 'many') {
     $clips += @(1..1200 | ForEach-Object { Clip '文本' "历史记录 $_ · Clipboard history" '用于检查滚动和截断的混合语言记录。' '台式机' '1 天前' })
 }
+if ($Scenario -eq 'long') {
+    $clips[0].title = '季度设计交接与远程设备同步功能验收记录 · Desktop Clipboard Review'
+    $clips[0].summary = '包含全角标点、中文设备备注和连续的英文路径 Project/Clipboard/UnbrokenSampleForNarrowWindow，检查列表截断与详情换行。'
+    $clips[0].origin = '办公室台式机 · 用于视觉验收的超长设备备注'
+    $clips[0].detail = "$($clips[0].title)`n`n$($clips[0].summary)`n`n" + (($clips[0].summary + "`n") * 20)
+}
 $data = @{'preview-dark'=($Theme -eq 'dark');clips=$clips}
 if ($Page -ne 'quick') {
     $data['preview-page'] = $sections[$Page]
@@ -65,9 +71,11 @@ if ($Page -ne 'quick') {
             Field '登录启动时仅显示托盘' '从托盘打开主窗口' 0 'false'
             Field '从托盘打开时复制最新记录' '将最新历史复制到本机剪贴板' 0 'false'
             Field '单击条目后复制并收起' '复制成功后收起快捷面板' 0 'true'
-            Field '快捷面板热键' '使用 Alt、Ctrl、Shift 或 Win 与按键组合' 1 'Alt+V'
             Field '界面缩放' '应用于快捷面板、历史和设置' 2 '90%' @('80%','90%','100%','110%','125%') 1
+            Field '历史窗口默认置顶' '也可以用历史页右上角的按钮临时切换' 0 'true'
+            Field '快捷面板热键' '使用 Alt、Ctrl、Shift 或 Win 与按键组合' 1 'Alt+V'
             Field '主题' '设置应用的明暗' 2 '浅色' @('浅色','深色') ([int]($Theme -eq 'dark'))
+            Field '强调色' '用于选中条目和主要操作' 2 '青绿' @('青绿','海蓝','蓝紫','莓红','赤陶','岩灰') 0
         }
         'storage' {
             $limitCount = if ($Scenario -eq 'unlimited') { '' } else { '200' }
@@ -76,16 +84,27 @@ if ($Page -ne 'quick') {
             Field '最大保留条数' '范围 1–50000 条' 1 $limitCount
             Field '历史空间上限（MiB）' '按内容占用清理' 1 $limitSpace
             Field '保存图片' '将复制的图片加入历史' 0 'true'
+            Field '图片大小上限（MiB）' '保存和同步各按此限制，范围 1–20' 1 '20'
             Field '保存文件路径' '将文件和文件夹加入历史' 0 'true'
+            Field '单个文件记录上限（MiB）' '检查直接选中的文件，文件夹仍以路径记录' 1 '2048'
+            Field '同步图片' '允许向已配对设备收发图片' 0 'true'
+            Field '同步文件' '允许向已配对设备收发文件和文件夹' 0 'true'
+            Field '单次文件同步上限（MiB）' '双向生效，按文件与文件夹合计' 1 '2048'
         }
         'privacy' {
-            Field '隐身模式' '暂停保存、发送以及接收写回' 0 'false'
             Field '在历史中遮掩敏感文本' '检测常见密钥格式、带标签的密码和卡号' 0 'true'
             Field '敏感文本仅限本机' '向设备发送时跳过命中的文本' 0 'true'
+            Field '忽略密码管理器' '按可识别的进程名称排除常用密码管理器' 0 'true'
             Field '忽略应用' '用逗号分隔进程文件名' 1 'example.exe'
             Field '忽略连续重复' '连续复制相同内容时跳过后续采集' 0 'true'
+            Field '文本最少字符数' '0 表示允许短文本' 1 '0'
+            Field '隐身模式' '暂停保存、发送以及接收写回' 0 'false'
         }
     })
+    $firstField = @{general=0;storage=9;privacy=19}[$Page]
+    for ($index = 0; $index -lt $data.fields.Count; $index++) {
+        $data.fields[$index].id = $firstField + $index
+    }
     $data.devices = @(
         @{name='ThinkBook14';address='100.64.0.15';status='已配对 · 在线';online=$true;paired=$true},
         @{name='A6000';address='100.64.0.21';status='已配对 · 离线';online=$false;paired=$true}
@@ -93,6 +112,10 @@ if ($Page -ne 'quick') {
     if ($Scenario -eq 'offline') {
         $data.devices[0].status = '已配对 · 离线'
         $data.devices[0].online = $false
+    }
+    if ($Scenario -eq 'long') {
+        $data.devices[0].name = '会议室采集与归档工作站 ThinkBook14 南区备用设备'
+        $data['preview-path'] = 'C:/Users/设计研发部门/AppData/Local/RookieClip/用于测试长目录换行且没有空格的备份文件夹/ClipboardHistory'
     }
     if ($Scenario -eq 'unlimited') {
         $data.capacity = '236 MiB · 无上限'

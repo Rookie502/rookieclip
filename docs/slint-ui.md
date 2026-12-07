@@ -29,7 +29,7 @@ codex plugin add slint@slint
 ./scripts/preview-ui.ps1 -Page general -Live
 ```
 
-`-Page` 接受 `quick`、`history`、`sync`、`general`、`storage`、`privacy`、`about`。场景包括混合记录、空历史、1,200 条记录、缺失文件、离线设备、容量接近上限和无上限。每次截图将 PNG 和输入数据写入 `target/ui-previews/<页面>/<主题>/<尺寸>/<场景>/`。
+`-Page` 接受 `quick`、`history`、`sync`、`general`、`storage`、`privacy`、`about`。场景包括混合记录、空历史、1,200 条记录、缺失文件、离线设备、容量接近上限、无上限和长中文（`long`）。每次截图将 PNG 和输入数据写入 `target/ui-previews/<页面>/<主题>/<尺寸>/<场景>/`。
 
 `tools/ui/preview.slint` 继承正式窗口并注入模拟状态。验证界面时检查中文字体、截断、窗口边缘、滚动区域和确认交互。修改后重拍对应场景。Windows Viewer 的 `--screenshot` 可无窗口渲染，本次下载的 Viewer 使用 Winit 窗口提供 MCP 交互。
 
@@ -42,7 +42,7 @@ codex plugin add slint@slint
 python scripts/slint-ui-mcp.py --viewer target/slint-tools/slint-viewer.exe --fixture target/ui-previews/history/light/900x620/many/data.json --verify-history target/ui-previews/interactions/history
 ```
 
-脚本通过本机回环连接，输入中英文、滚动虚拟列表、点击储存导航并验证两条进度条。交互前后的 PNG 保存在指定目录。调试其他页面时用 `preview-ui.ps1 -Page <页面> -McpPort 9315` 启动预览，再用 `slint-ui-mcp.py --port 9315 --tree` 或 `--screenshot <文件>` 检查界面。
+脚本通过本机回环连接，验证主窗口六页导航、搜索和设备备注的输入、历史滚动及取消清理确认。快捷面板用 `--component PreviewQuick --verify-quick <目录>` 验证，传入由 `-Page quick` 生成的 `data.json`。交互前后的 PNG 保存在指定目录。调试其他页面时用 `preview-ui.ps1 -Page <页面> -McpPort 9315` 启动预览，再用 `slint-ui-mcp.py --port 9315 --tree` 或 `--screenshot <文件>` 检查界面。测量和对照方法见 [视觉优化记录](slint-visual-audit.md)。
 
 ## Windows 原生回归
 

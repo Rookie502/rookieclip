@@ -313,7 +313,7 @@ def exercise_setting(window, database, process, directory):
     width, height = client.right / scale, client.bottom / scale
     click(60, 137)  # 常规
     screenshot(window, directory / "general-before.png")
-    click(width - 75, 250)  # 单击条目后复制并收起
+    click(width - 55, 274)  # 单击条目后复制并收起
     click(width - 42, height - 29)  # 保存设置
     screenshot(window, directory / "general-after.png")
     until(lambda: profile_value(database, "quick_click_to_copy") is True, process, 3)

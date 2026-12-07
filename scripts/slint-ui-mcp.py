@@ -54,15 +54,36 @@ class Slint:
         destination.write_bytes(image)
 
 
-def verify(slint, folder):
-    search = slint.element("搜索剪贴板历史", "TextInput")
-    slint.call("click_element", elementHandle=search["handle"])
-    slint.screenshot(folder / "history-before.png")
-    for character in "联调 Clipboard":
+def click(slint, label, role="Button"):
+    node = slint.element(label, role)
+    slint.call("click_element", elementHandle=node["handle"])
+
+
+def type_into(slint, label, text, before, after):
+    click(slint, label, "TextInput")
+    slint.screenshot(before)
+    for character in text:
         slint.call("dispatch_key_event", text=character, windowHandle=slint.window)
-    slint.screenshot(folder / "history-input.png")
-    if (folder / "history-before.png").read_bytes() == (folder / "history-input.png").read_bytes():
+    slint.screenshot(after)
+    if before.read_bytes() == after.read_bytes():
         raise AssertionError("typing did not change the screenshot")
+
+
+def navigate(slint, label):
+    click(slint, label)
+    nav = slint.element(label, "Button")
+    heading = any(
+        node.get("accessibleLabel") == label
+        and any(kind.get("typeName") == "SectionTitle" for kind in node["typeNamesAndIds"])
+        for node in slint.tree()
+    )
+    if not nav.get("accessibleChecked") or not heading:
+        raise AssertionError(f"navigation did not activate page {label}")
+
+
+def verify(slint, folder):
+    type_into(slint, "搜索剪贴板历史", "联调 Clipboard",
+              folder / "history-before.png", folder / "history-input.png")
     before = slint.tree()
     listing = next(node for node in before
                    if node.get("accessibleLabel") == "剪贴板条目")
@@ -74,12 +95,31 @@ def verify(slint, folder):
 
     if labels(before) == labels(after):
         raise AssertionError("scrolling did not change the history view")
-    storage = slint.element("储存", "Button")
-    slint.call("click_element", elementHandle=storage["handle"])
+    navigate(slint, "储存")
     slint.element("历史内容容量", "Text")
     slint.element("历史记录数量", "Text")
     slint.screenshot(folder / "storage-clicked.png")
-    print("Verified mixed-language typing, list scrolling, navigation and two storage meters.")
+    click(slint, "清空历史")
+    slint.element("确认清理", "Button")
+    slint.screenshot(folder / "storage-confirmation.png")
+    click(slint, "取消")
+    if any(node.get("accessibleLabel") == "确认清理" for node in slint.tree()):
+        raise AssertionError("cancel did not dismiss the storage confirmation")
+
+    navigate(slint, "同步")
+    type_into(slint, "设备备注", " 联调",
+              folder / "sync-before.png", folder / "sync-input.png")
+    for label in ("常规", "隐私", "关于", "历史记录"):
+        navigate(slint, label)
+    print("Verified six pages, history scrolling, mixed-language input, and safe confirmation dismissal.")
+
+
+def verify_quick(slint, folder):
+    slint.element("剪贴板", "Text")
+    slint.element("全部历史", "Button")
+    type_into(slint, "搜索剪贴板历史", "季度 Review",
+              folder / "quick-before.png", folder / "quick-input.png")
+    print("Verified mixed-language input and quick-panel controls.")
 
 
 def main():
@@ -87,10 +127,12 @@ def main():
     parser.add_argument("--port", type=int)
     parser.add_argument("--viewer", type=Path, help="launch a Viewer for this invocation")
     parser.add_argument("--fixture", type=Path, help="preview data.json for the launched Viewer")
+    parser.add_argument("--component", choices=("PreviewManager", "PreviewQuick"), default="PreviewManager")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--tree", action="store_true")
     group.add_argument("--screenshot", type=Path)
     group.add_argument("--verify-history", type=Path)
+    group.add_argument("--verify-quick", type=Path)
     args = parser.parse_args()
     if args.viewer and not args.fixture:
         parser.error("--viewer requires --fixture")
@@ -107,7 +149,7 @@ def main():
             env = dict(os.environ, SLINT_MCP_PORT=str(port), SLINT_BACKEND="winit-software")
             process = subprocess.Popen(
                 [str(args.viewer.resolve(strict=True)), "--edition", "1.19",
-                 "--component", "PreviewManager", "--load-data", str(fixture), str(source)],
+                 "--component", args.component, "--load-data", str(fixture), str(source)],
                 env=env,
             )
         deadline = time.monotonic() + 10
@@ -123,8 +165,10 @@ def main():
             print(json.dumps(slint.tree(), ensure_ascii=False, indent=2))
         elif args.screenshot:
             slint.screenshot(args.screenshot)
-        else:
+        elif args.verify_history:
             verify(slint, args.verify_history)
+        else:
+            verify_quick(slint, args.verify_quick)
     finally:
         if process and process.poll() is None:
             process.terminate()

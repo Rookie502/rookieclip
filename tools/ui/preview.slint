@@ -16,6 +16,7 @@ export component PreviewManager inherits ManagerWindow {
     in property <[ClipRow]> clips;
     in property <[SettingRow]> fields;
     in property <[DeviceRow]> devices;
+    in property <string> preview-path: "C:/Users/Preview/AppData/Local/RookieClip";
     in property <string> capacity: "236 MiB / 256 MiB";
     in property <float> usage: 0.92;
     in property <bool> limited: true;
@@ -26,6 +27,7 @@ export component PreviewManager inherits ManagerWindow {
     changed clips => { PreviewClips.show(root.clips); }
     changed fields => { PreferencesUi.fields = root.fields; }
     changed devices => { SyncUi.devices = root.devices; }
+    changed preview-path => { PreferencesUi.data-path = root.preview-path; }
     changed capacity => { PreferencesUi.content-value = root.capacity; }
     changed usage => { PreferencesUi.content-fraction = root.usage; }
     changed limited => { PreferencesUi.content-limited = root.limited; PreferencesUi.count-limited = root.limited; }
@@ -45,7 +47,7 @@ export component PreviewManager inherits ManagerWindow {
         PreferencesUi.count-fraction = root.count-usage;
         PreferencesUi.physical-size = "SQLite  12.4 MiB     WAL  384 KiB";
         PreferencesUi.version = "0.1.0-alpha.7";
-        PreferencesUi.data-path = "C:/Users/Preview/AppData/Local/RookieClip";
+        PreferencesUi.data-path = root.preview-path;
         SyncUi.devices = root.devices;
         SyncUi.local = "台式机  ·  100.64.0.12";
         SyncUi.status = "正在监听      TCP 47820";

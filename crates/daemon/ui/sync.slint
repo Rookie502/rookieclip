@@ -1,5 +1,5 @@
-import { LineEdit, ListView } from "std-widgets.slint";
-import { ActionButton, Note, SectionTitle, StatusBar, Theme } from "design.slint";
+import { LineEdit, ListView, ScrollView } from "std-widgets.slint";
+import { ActionButton, Note, Rule, SectionTitle, Theme } from "design.slint";
 
 export struct DeviceRow {
     name: string,
@@ -35,128 +35,157 @@ export global SyncUi {
 
 export component SyncBody inherits Rectangle {
     background: Theme.canvas;
-    VerticalLayout {
-        padding: 4 * Theme.unit;
-        spacing: 3 * Theme.unit;
-        HorizontalLayout {
-            spacing: Theme.unit;
-            SectionTitle { text: "同步"; horizontal-stretch: 1; vertical-alignment: center; }
-            ActionButton {
-                label: SyncUi.toggle-label;
-                primary: !SyncUi.syncing;
-                enabled: SyncUi.can-toggle;
-                activated => { SyncUi.action("toggle"); }
-            }
-        }
-        Rectangle {
-            border-width: 1px;
-            border-color: Theme.line;
-            border-radius: Theme.radius;
-            background: Theme.surface;
-            VerticalLayout {
-                padding: 3 * Theme.unit;
+    ScrollView {
+        x: 4 * Theme.unit;
+        y: 4 * Theme.unit;
+        width: min(parent.width - 8 * Theme.unit, 740px * Theme.scale);
+        height: parent.height - 8 * Theme.unit;
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        VerticalLayout {
+            x: 0;
+            y: 0;
+            width: parent.width - 3 * Theme.unit;
+            alignment: start;
+            spacing: 3 * Theme.unit;
+            HorizontalLayout {
                 spacing: Theme.unit;
-                Text { text: SyncUi.local; color: Theme.ink; font-size: Theme.body; font-weight: 600; wrap: word-wrap; }
-                Note { text: SyncUi.activity; }
-            }
-        }
-        HorizontalLayout {
-            spacing: Theme.unit;
-            Text {
-                color: Theme.ink;
-                font-size: Theme.body;
-                font-weight: 650;
-                text: "设备";
-                horizontal-stretch: 1;
-                vertical-alignment: center;
-            }
-            ActionButton { label: "刷新"; quiet: true; enabled: SyncUi.can-refresh; activated => { SyncUi.action("refresh"); } }
-            ActionButton { label: SyncUi.discovery-label; enabled: SyncUi.can-discover; activated => { SyncUi.action("discover"); } }
-        }
-        Rectangle {
-            vertical-stretch: 1;
-            min-height: 76px;
-            ListView {
-                accessible-label: "同步设备";
-                for device[index] in SyncUi.devices : Rectangle {
-                    height: 56px * Theme.scale;
-                    Rectangle {
-                        width: parent.width;
-                        height: parent.height - Theme.unit;
-                        y: 0;
-                        border-radius: Theme.radius;
-                        border-width: 1px;
-                        border-color: index == SyncUi.selection ? Theme.active : Theme.line;
-                        background: index == SyncUi.selection ? Theme.selected : target.has-hover ? Theme.hover : Theme.surface;
-                        HorizontalLayout {
-                            padding: 2 * Theme.unit;
-                            spacing: 2 * Theme.unit;
-                            VerticalLayout {
-                                alignment: center;
-                                Rectangle {
-                                    width: 7px;
-                                    height: 7px;
-                                    border-radius: 4px;
-                                    background: device.online ? Theme.active : Theme.muted;
-                                }
-                            }
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                alignment: center;
-                                spacing: Theme.unit;
-                                Text { text: device.name; color: Theme.ink; font-size: Theme.body; font-weight: 600; overflow: elide; }
-                                Note { text: device.address; wrap: no-wrap; overflow: elide; }
-                            }
-                            Note { text: device.status; vertical-alignment: center; }
-                        }
-                        accessible-role: list-item;
-                        accessible-label: device.name + " " + device.status;
-                        accessible-action-default => { SyncUi.select(index); }
-                        target := TouchArea { clicked => { SyncUi.select(index); } }
-                    }
+                SectionTitle { text: "同步"; horizontal-stretch: 1; vertical-alignment: center; }
+                ActionButton {
+                    label: SyncUi.toggle-label;
+                    primary: !SyncUi.syncing;
+                    enabled: SyncUi.can-toggle;
+                    activated => { SyncUi.action("toggle"); }
                 }
             }
-            if SyncUi.devices.length == 0 : Note {
-                text: "暂无设备。选择「发现设备」开始配对。";
-                width: parent.width;
-                horizontal-alignment: center;
+            Rectangle {
+                border-width: 1px;
+                border-color: Theme.line;
+                border-radius: Theme.radius;
+                background: Theme.surface;
+                VerticalLayout {
+                    padding: 3 * Theme.unit;
+                    spacing: Theme.unit;
+                    Text { text: SyncUi.local; color: Theme.ink; font-size: Theme.body; font-weight: 600; wrap: word-wrap; }
+                    if SyncUi.status != "" : Note {
+                        text: SyncUi.status;
+                        color: SyncUi.syncing ? Theme.active : Theme.muted;
+                    }
+                    if SyncUi.activity != "" : Note { text: SyncUi.activity; }
+                }
             }
-        }
-        if SyncUi.can-manage : VerticalLayout {
-            spacing: Theme.unit;
             HorizontalLayout {
                 spacing: Theme.unit;
-                LineEdit { accessible-label: "设备备注"; placeholder-text: "设备备注"; text <=> SyncUi.alias; horizontal-stretch: 1; }
-                ActionButton { label: "保存备注"; activated => { SyncUi.action("alias"); } }
-                ActionButton { label: "解除配对"; activated => { SyncUi.action("unpair"); } }
+                Text {
+                    color: Theme.ink;
+                    font-size: Theme.body;
+                    font-weight: 650;
+                    text: "设备";
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                ActionButton { label: "刷新"; quiet: true; enabled: SyncUi.can-refresh; activated => { SyncUi.action("refresh"); } }
+                ActionButton { label: SyncUi.discovery-label; enabled: SyncUi.can-discover; activated => { SyncUi.action("discover"); } }
             }
-        }
-        if SyncUi.can-pair : VerticalLayout {
-            spacing: Theme.unit;
-            HorizontalLayout {
-                spacing: Theme.unit;
-                LineEdit { accessible-label: "六位配对码"; placeholder-text: "六位配对码"; text <=> SyncUi.code; min-width: 50px; horizontal-stretch: 1; }
-                ActionButton { label: "生成配对码"; activated => { SyncUi.action("host"); } }
-                ActionButton { label: "加入配对"; enabled: SyncUi.code.character-count == 6; activated => { SyncUi.action("join"); } }
+            Rectangle {
+                height: clamp(SyncUi.devices.length * 56px * Theme.scale, 56px * Theme.scale, 224px * Theme.scale) + 2 * Theme.unit;
+                border-width: 1px;
+                border-color: Theme.line;
+                border-radius: Theme.radius;
+                background: Theme.surface;
+                clip: true;
+                ListView {
+                    x: Theme.unit;
+                    y: Theme.unit;
+                    width: parent.width - 2 * Theme.unit;
+                    height: parent.height - 2 * Theme.unit;
+                    accessible-label: "同步设备";
+                    for device[index] in SyncUi.devices : Rectangle {
+                        height: 56px * Theme.scale;
+                        Rectangle {
+                            width: parent.width;
+                            height: parent.height - Theme.unit;
+                            y: 0;
+                            border-radius: Theme.radius;
+                            background: index == SyncUi.selection ? Theme.selected : target.has-hover ? Theme.hover : transparent;
+                            if index != SyncUi.selection : Rule {
+                                x: 2 * Theme.unit;
+                                y: parent.height - self.height;
+                                width: parent.width - 4 * Theme.unit;
+                            }
+                            HorizontalLayout {
+                                padding: 2 * Theme.unit;
+                                spacing: 2 * Theme.unit;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 7px;
+                                        height: 7px;
+                                        border-radius: 4px;
+                                        background: device.online ? Theme.active : Theme.muted;
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: Theme.unit;
+                                    Text { text: device.name; color: Theme.ink; font-size: Theme.body; font-weight: 600; overflow: elide; }
+                                    Note { text: device.address; wrap: no-wrap; overflow: elide; }
+                                }
+                                Note { text: device.status; vertical-alignment: center; }
+                            }
+                            accessible-role: list-item;
+                            accessible-label: device.name + " " + device.status;
+                            accessible-action-default => { SyncUi.select(index); }
+                            target := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { SyncUi.select(index); }
+                            }
+                        }
+                    }
+                }
+                if SyncUi.devices.length == 0 : Note {
+                    text: "暂无设备。选择「发现设备」开始配对。";
+                    width: parent.width;
+                    horizontal-alignment: center;
+                }
             }
-        }
-        if SyncUi.confirm-unpair != "" : VerticalLayout {
-            spacing: Theme.unit;
-            Note { text: "解除与 " + SyncUi.confirm-unpair + " 的配对？"; color: Theme.warning; }
-            HorizontalLayout {
+            if SyncUi.can-manage : VerticalLayout {
+                spacing: 2 * Theme.unit;
+                SectionTitle { text: "设备备注"; font-size: Theme.body; }
+                HorizontalLayout {
+                    spacing: Theme.unit;
+                    LineEdit { accessible-label: "设备备注"; placeholder-text: "设备备注"; text <=> SyncUi.alias; horizontal-stretch: 1; }
+                    ActionButton { label: "保存备注"; activated => { SyncUi.action("alias"); } }
+                    ActionButton { label: "解除配对"; activated => { SyncUi.action("unpair"); } }
+                }
+            }
+            if SyncUi.can-pair : VerticalLayout {
                 spacing: Theme.unit;
-                ActionButton { label: "取消"; activated => { SyncUi.action("cancel-unpair"); } }
-                ActionButton { label: "确认解除"; primary: true; activated => { SyncUi.action("confirm-unpair"); } }
+                HorizontalLayout {
+                    spacing: Theme.unit;
+                    LineEdit { accessible-label: "六位配对码"; placeholder-text: "六位配对码"; text <=> SyncUi.code; min-width: 50px; horizontal-stretch: 1; }
+                    ActionButton { label: "生成配对码"; activated => { SyncUi.action("host"); } }
+                    ActionButton { label: "加入配对"; enabled: SyncUi.code.character-count == 6; activated => { SyncUi.action("join"); } }
+                }
+            }
+            if SyncUi.confirm-unpair != "" : VerticalLayout {
+                spacing: Theme.unit;
+                Note { text: "解除与 " + SyncUi.confirm-unpair + " 的配对？"; color: Theme.warning; }
+                HorizontalLayout {
+                    spacing: Theme.unit;
+                    ActionButton { label: "取消"; activated => { SyncUi.action("cancel-unpair"); } }
+                    ActionButton { label: "确认解除"; primary: true; activated => { SyncUi.action("confirm-unpair"); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+            if SyncUi.can-confirm || SyncUi.can-cancel : HorizontalLayout {
+                spacing: Theme.unit;
+                if SyncUi.can-confirm : ActionButton { label: "确认一致"; primary: true; activated => { SyncUi.action("confirm"); } }
+                ActionButton { label: "取消配对"; activated => { SyncUi.action("cancel"); } }
                 Rectangle { horizontal-stretch: 1; }
             }
+            if SyncUi.message != "" : Note { text: SyncUi.message; }
         }
-        if SyncUi.can-confirm || SyncUi.can-cancel : HorizontalLayout {
-            spacing: Theme.unit;
-            if SyncUi.can-confirm : ActionButton { label: "确认一致"; primary: true; activated => { SyncUi.action("confirm"); } }
-            ActionButton { label: "取消配对"; activated => { SyncUi.action("cancel"); } }
-            Rectangle { horizontal-stretch: 1; }
-        }
-        if SyncUi.message != "" : Note { text: SyncUi.message; }
-        StatusBar { message: SyncUi.status; }
     }
 }

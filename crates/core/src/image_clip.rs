@@ -55,8 +55,12 @@ impl ClipboardImage {
         if data.len() > MAX_DIB_BYTES {
             return Err(invalid_image("clipboard bitmap exceeds the size limit"));
         }
-        let mut decoder =
-            BmpDecoder::new_without_file_header(Cursor::new(data)).map_err(io::Error::other)?;
+        let bmp = packed_bitfields_bmp(data);
+        let mut decoder = match bmp.as_deref() {
+            Some(bmp) => BmpDecoder::new(Cursor::new(bmp)),
+            None => BmpDecoder::new_without_file_header(Cursor::new(data)),
+        }
+        .map_err(io::Error::other)?;
         let (width, height) = decoder.dimensions();
         check_dimensions(width, height)?;
         decoder.set_limits(limits()).map_err(io::Error::other)?;
@@ -124,6 +128,23 @@ impl ClipboardImage {
         }
         Ok((v5, dib))
     }
+}
+
+fn packed_bitfields_bmp(dib: &[u8]) -> Option<Vec<u8>> {
+    let header_size = u32::from_le_bytes(dib.get(..4)?.try_into().ok()?);
+    let compression = u32::from_le_bytes(dib.get(16..20)?.try_into().ok()?);
+    if !matches!(header_size, 108 | 124) || compression != 3 || dib.len() < header_size as usize {
+        return None;
+    }
+    // image 0.25.10 skips three extra masks in a packed V4/V5 DIB even
+    // though those masks are already in the header. Supply the pixel offset.
+    let mut bmp = Vec::with_capacity(14 + dib.len());
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&((14 + dib.len()) as u32).to_le_bytes());
+    bmp.extend_from_slice(&[0; 4]);
+    bmp.extend_from_slice(&(14 + header_size).to_le_bytes());
+    bmp.extend_from_slice(dib);
+    Some(bmp)
 }
 
 fn bitmap_header(
@@ -222,6 +243,10 @@ mod tests {
         let image = encode_pixels(RgbaImage::from_vec(2, 2, pixels.clone()).unwrap())?;
         let (v5, dib) = image.windows_bitmaps()?;
         assert_eq!(ClipboardImage::from_dib(&v5)?.hash(), image.hash());
+        let mut v4 = v5[..108].to_vec();
+        v4[..4].copy_from_slice(&108_u32.to_le_bytes());
+        v4.extend_from_slice(&v5[124..]);
+        assert_eq!(ClipboardImage::from_dib(&v4)?.hash(), image.hash());
         let opaque = decode_png(ClipboardImage::from_dib(&dib)?.png())?;
         let expected: Vec<u8> = pixels
             .as_chunks::<4>()

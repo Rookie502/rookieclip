@@ -1,0 +1,210 @@
+import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { ActionButton, Meter, Note, SectionTitle, StatusBar, Theme } from "design.slint";
+
+export struct SettingRow {
+    id: int,
+    section: int,
+    label: string,
+    description: string,
+    editor: int,
+    value: string,
+    choices: [string],
+    choice: int,
+}
+
+export global PreferencesUi {
+    in property <[SettingRow]> fields;
+    in property <bool> busy;
+    in property <string> status;
+    in property <string> content-value;
+    in property <float> content-fraction;
+    in property <bool> content-limited;
+    in property <string> count-value;
+    in property <float> count-fraction;
+    in property <bool> count-limited;
+    in property <string> physical-size;
+    in property <string> version;
+    in property <string> data-path;
+    in property <bool> confirm-retention;
+    callback edit(int, string);
+    callback action(string);
+}
+
+component PreferenceRow inherits VerticalLayout {
+    in property <SettingRow> field;
+    spacing: Theme.unit;
+    HorizontalLayout {
+        min-height: 54px * Theme.scale;
+        spacing: 3 * Theme.unit;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: Theme.unit;
+            Text {
+                text: root.field.label;
+                color: Theme.ink;
+                font-size: Theme.body;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            Note { text: root.field.description; }
+        }
+        VerticalLayout {
+            alignment: center;
+            if root.field.editor == 0 : ActionButton {
+                label: root.field.value == "true" ? "已开启" : "已关闭";
+                selected: root.field.value == "true";
+                enabled: !PreferencesUi.busy;
+                activated => { PreferencesUi.edit(root.field.id, root.field.value == "true" ? "false" : "true"); }
+            }
+            if root.field.editor == 1 : LineEdit {
+                preferred-width: 112px * Theme.scale;
+                min-width: 76px;
+                accessible-label: root.field.label;
+                enabled: !PreferencesUi.busy;
+                text: root.field.value;
+                edited(text) => { PreferencesUi.edit(root.field.id, text); }
+            }
+            if root.field.editor == 2 : ComboBox {
+                preferred-width: 120px * Theme.scale;
+                min-width: 78px;
+                accessible-label: root.field.label;
+                enabled: !PreferencesUi.busy;
+                model: root.field.choices;
+                current-index: root.field.choice;
+                selected(value) => { PreferencesUi.edit(root.field.id, value); }
+            }
+        }
+    }
+    Rectangle { height: 1px; background: Theme.line; }
+}
+
+export component PreferencesBody inherits Rectangle {
+    in property <int> section;
+    private property <[string]> titles: ["", "", "常规", "储存", "隐私", "关于"];
+    private property <bool> confirm-clear;
+    background: Theme.canvas;
+    VerticalLayout {
+        padding: 4 * Theme.unit;
+        spacing: 3 * Theme.unit;
+        SectionTitle { text: root.titles[root.section]; }
+        ScrollView {
+            vertical-stretch: 1;
+            content-width: self.visible-width;
+            VerticalLayout {
+                x: 0;
+                y: 0;
+                width: min(root.width - 8 * Theme.unit, 710px);
+                spacing: 2 * Theme.unit;
+                if root.section == 3 : Rectangle {
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    border-radius: Theme.radius;
+                    VerticalLayout {
+                        padding: 3 * Theme.unit;
+                        spacing: 3 * Theme.unit;
+                        Meter {
+                            label: "历史内容容量";
+                            value: PreferencesUi.content-value;
+                            fraction: PreferencesUi.content-fraction;
+                            limited: PreferencesUi.content-limited;
+                        }
+                        Meter {
+                            label: "历史记录数量";
+                            value: PreferencesUi.count-value;
+                            fraction: PreferencesUi.count-fraction;
+                            limited: PreferencesUi.count-limited;
+                        }
+                        Rectangle { height: 1px; background: Theme.line; }
+                        Note { text: PreferencesUi.physical-size; }
+                    }
+                }
+                if root.section == 3 : HorizontalLayout {
+                    spacing: Theme.unit;
+                    ActionButton { label: "压缩数据库"; enabled: !PreferencesUi.busy; activated => { PreferencesUi.action("compact"); } }
+                    ActionButton { label: "清空历史"; enabled: !PreferencesUi.busy; activated => { root.confirm-clear = true; } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if root.section == 3 && root.confirm-clear : Rectangle {
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.warning;
+                    border-radius: Theme.radius;
+                    VerticalLayout {
+                        padding: 2 * Theme.unit;
+                        spacing: 2 * Theme.unit;
+                            Note { text: "清空此设备的剪贴板历史？此操作无法撤销。"; color: Theme.warning; }
+                        HorizontalLayout {
+                            spacing: Theme.unit;
+                            ActionButton { label: "取消"; activated => { root.confirm-clear = false; } }
+                            ActionButton {
+                                label: "确认清理";
+                                primary: true;
+                                enabled: !PreferencesUi.busy;
+                                activated => { root.confirm-clear = false; PreferencesUi.action("clear"); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+                }
+                for field in PreferencesUi.fields : PreferenceRow {
+                    field: field;
+                }
+                if root.section == 5 : VerticalLayout {
+                    spacing: 3 * Theme.unit;
+                    HorizontalLayout {
+                        spacing: 3 * Theme.unit;
+                        Image {
+                            width: 52px;
+                            height: 52px;
+                            source: @image-url("../resources/rookieclip.png");
+                            image-fit: contain;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: Theme.unit;
+                            SectionTitle { text: "RookieClip"; }
+                            Note { text: PreferencesUi.version + "  ·  Windows  ·  MIT"; }
+                        }
+                    }
+                    Note { text: "本地优先的跨设备剪贴板。历史和接收文件保存在本机。"; }
+                    Note { text: "数据目录"; }
+                    Text { text: PreferencesUi.data-path; color: Theme.ink; wrap: word-wrap; font-size: Theme.body; }
+                    HorizontalLayout {
+                        spacing: Theme.unit;
+                        ActionButton { label: "打开目录"; activated => { PreferencesUi.action("folder"); } }
+                        ActionButton { label: "项目主页"; activated => { PreferencesUi.action("project"); } }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    Note { text: "界面由 Slint 构建"; }
+                    ActionButton {
+                        label: "Made with Slint";
+                        horizontal-stretch: 0;
+                        activated => { PreferencesUi.action("slint"); }
+                    }
+                }
+            }
+        }
+        if PreferencesUi.confirm-retention : VerticalLayout {
+            spacing: Theme.unit;
+            Note { text: "降低保留上限可能清理旧记录。"; color: Theme.warning; }
+            HorizontalLayout {
+                spacing: Theme.unit;
+                ActionButton { label: "取消"; activated => { PreferencesUi.action("cancel-save"); } }
+                ActionButton { label: "确认保存"; primary: true; activated => { PreferencesUi.action("confirm-save"); } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+        if root.section != 5 : HorizontalLayout {
+            spacing: Theme.unit;
+            StatusBar { message: PreferencesUi.status; horizontal-stretch: 1; }
+            ActionButton {
+                label: PreferencesUi.busy ? "处理中…" : "保存设置";
+                primary: true;
+                enabled: !PreferencesUi.busy && !PreferencesUi.confirm-retention;
+                activated => { PreferencesUi.action("save"); }
+            }
+        }
+    }
+}

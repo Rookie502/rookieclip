@@ -5,7 +5,7 @@ members = ["crates/core", "crates/daemon"]
 [workspace.package]
 version = "0.1.0-alpha.6"
 edition = "2021"
-rust-version = "1.89"
+rust-version = "1.95"
 license = "MIT"
 authors = ["RookieClip contributors"]
 repository = "https://github.com/Rookie502/rookieclip"

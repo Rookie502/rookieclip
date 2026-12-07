@@ -1,0 +1,60 @@
+import { ManagerWindow, QuickWindow, Theme, HistoryUi, PreferencesUi, SyncUi, ClipRow, SettingRow, DeviceRow } from "../../crates/daemon/ui/main.slint";
+
+export component PreviewManager inherits ManagerWindow {
+    in property <bool> preview-dark;
+    in property <int> preview-page;
+    in property <[ClipRow]> clips;
+    in property <[SettingRow]> fields;
+    in property <[DeviceRow]> devices;
+    in property <string> capacity: "236 MiB / 256 MiB";
+    in property <float> usage: 0.92;
+    in property <bool> limited: true;
+    changed preview-dark => { Theme.dark = root.preview-dark; }
+    changed preview-page => { root.section = root.preview-page; }
+    changed clips => { HistoryUi.rows = root.clips; HistoryUi.selection = root.clips.length > 0 ? 0 : -1; }
+    changed fields => { PreferencesUi.fields = root.fields; }
+    changed devices => { SyncUi.devices = root.devices; }
+    changed capacity => { PreferencesUi.content-value = root.capacity; }
+    changed usage => { PreferencesUi.content-fraction = root.usage; }
+    changed limited => { PreferencesUi.content-limited = root.limited; PreferencesUi.count-limited = root.limited; }
+    init => {
+        root.section = root.preview-page;
+        Theme.dark = root.preview-dark;
+        HistoryUi.rows = root.clips;
+        HistoryUi.status = "本机历史  ·  Alt+V";
+        HistoryUi.selection = root.clips.length > 0 ? 0 : -1;
+        PreferencesUi.fields = root.fields;
+        PreferencesUi.content-value = root.capacity;
+        PreferencesUi.content-fraction = root.usage;
+        PreferencesUi.content-limited = root.limited;
+        PreferencesUi.count-limited = root.limited;
+        PreferencesUi.count-value = "168 / 200 条";
+        PreferencesUi.count-fraction = 0.84;
+        PreferencesUi.physical-size = "SQLite  12.4 MiB     WAL  384 KiB";
+        PreferencesUi.version = "0.1.0-alpha.7";
+        PreferencesUi.data-path = "C:/Users/Preview/AppData/Local/RookieClip";
+        SyncUi.devices = root.devices;
+        SyncUi.local = "台式机  ·  100.64.0.12";
+        SyncUi.status = "正在监听      TCP 47820";
+        SyncUi.activity = "最近从 ThinkBook14 收到剪贴板";
+        SyncUi.syncing = true;
+        SyncUi.toggle-label = "关闭同步";
+        SyncUi.can-toggle = true;
+        SyncUi.selection = 0;
+        SyncUi.alias = "ThinkBook14";
+        SyncUi.can-manage = true;
+    }
+}
+
+export component PreviewQuick inherits QuickWindow {
+    in property <bool> preview-dark;
+    in property <[ClipRow]> clips;
+    changed preview-dark => { Theme.dark = root.preview-dark; }
+    changed clips => { HistoryUi.rows = root.clips; HistoryUi.selection = root.clips.length > 0 ? 0 : -1; }
+    init => {
+        Theme.dark = root.preview-dark;
+        HistoryUi.rows = root.clips;
+        HistoryUi.selection = root.clips.length > 0 ? 0 : -1;
+        HistoryUi.status = "↑ ↓ 选择   Enter 粘贴   Esc 关闭";
+    }
+}

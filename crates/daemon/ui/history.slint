@@ -1,0 +1,287 @@
+import { LineEdit, ListView } from "std-widgets.slint";
+import { Theme, ActionButton, Note, SectionTitle, StatusBar } from "design.slint";
+
+export struct ClipRow {
+    kind: string,
+    title: string,
+    summary: string,
+    origin: string,
+    time: string,
+    detail: string,
+    thumbnail: image,
+    origin-icon: image,
+    pinned: bool,
+    favorite: bool,
+    unavailable: bool,
+}
+
+export global HistoryUi {
+    in property <[ClipRow]> rows;
+    in-out property <string> keyword;
+    in-out property <int> selection: -1;
+    in property <int> filter;
+    in property <bool> pinned;
+    in property <string> status;
+    in property <string> empty: "暂无剪贴板条目";
+    in property <image> detail-image;
+    in-out property <length> offset;
+    callback search(string);
+    callback category(int);
+    callback select(int);
+    callback copy(bool);
+    callback double-click(int);
+    callback row-click(int);
+    callback command(string);
+    callback outside-scroll(float);
+    callback shortcut(int, bool) -> bool;
+}
+
+component ClipItem inherits Rectangle {
+    in property <ClipRow> item;
+    in property <bool> active;
+    in property <bool> compact;
+    callback clicked;
+    callback double-clicked;
+    callback action(string);
+    height: (compact ? 64px : 70px) * Theme.scale;
+    border-radius: Theme.radius;
+    background: active ? Theme.selected : hit.has-hover ? Theme.hover : Theme.surface;
+    border-width: 1px;
+    border-color: active ? Theme.active : Theme.line;
+    accessible-role: list-item;
+    accessible-label: item.title;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding: 2 * Theme.unit;
+        spacing: 2 * Theme.unit;
+        Rectangle {
+            width: 10 * Theme.unit;
+            border-radius: Theme.radius;
+            background: Theme.rail;
+            if root.item.thumbnail.width > 0 : Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.item.thumbnail;
+                image-fit: contain;
+            }
+            if root.item.thumbnail.width == 0 : Text {
+                text: root.item.kind;
+                color: root.item.unavailable ? Theme.danger : Theme.active;
+                font-size: Theme.small;
+                font-weight: 700;
+                width: parent.width;
+                horizontal-alignment: center;
+            }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            alignment: center;
+            Text {
+                text: (root.item.pinned ? "↑ " : "") + (root.item.favorite ? "★ " : "") + root.item.title;
+                color: Theme.ink;
+                font-size: Theme.body;
+                font-weight: 600;
+                overflow: elide;
+            }
+            if root.item.summary != "" : Note {
+                text: root.item.summary;
+                color: root.item.unavailable ? Theme.danger : Theme.muted;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                spacing: Theme.unit;
+                if root.item.origin-icon.width > 0 : Image {
+                    width: 13px;
+                    height: 13px;
+                    source: root.item.origin-icon;
+                    image-fit: contain;
+                }
+                Note {
+                    text: root.item.origin + "  ·  " + root.item.time;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+    ContextMenuArea {
+        Menu {
+            MenuItem { title: "复制"; activated => { root.action("copy"); } }
+            MenuItem { title: root.item.pinned ? "取消置顶" : "置顶"; activated => { root.action("pin"); } }
+            MenuItem { title: root.item.favorite ? "取消收藏" : "收藏"; activated => { root.action("favorite"); } }
+            MenuItem { title: "删除"; activated => { root.action("delete"); } }
+        }
+        hit := TouchArea {
+            clicked => { root.clicked(); }
+            double-clicked => { root.double-clicked(); }
+        }
+    }
+}
+
+export component HistoryBody inherits FocusScope {
+    in property <bool> compact;
+    in property <bool> active: true;
+    private property <[string]> categories: ["全部", "文本", "图片", "文件", "链接", "收藏"];
+    private property <ClipRow> current: HistoryUi.selection >= 0 && HistoryUi.selection < HistoryUi.rows.length
+        ? HistoryUi.rows[HistoryUi.selection] : { kind: "", title: "", summary: "", origin: "", time: "", detail: "" };
+    forward-focus: input;
+    public function search-focus() { input.focus(); }
+    init => { if (root.active) { input.focus(); } }
+    capture-key-pressed(event) => {
+        if (event.text == Key.Escape && root.compact) {
+            if (HistoryUi.shortcut(0, false)) { return accept; }
+        }
+        if (input.has-focus || list-focus.has-focus) {
+            if (event.text == Key.Return && HistoryUi.shortcut(1, event.modifiers.control)) { return accept; }
+            if (event.text == Key.UpArrow && HistoryUi.shortcut(2, false)) { return accept; }
+            if (event.text == Key.DownArrow && HistoryUi.shortcut(3, false)) { return accept; }
+            if (event.text == Key.PageUp && HistoryUi.shortcut(4, false)) { return accept; }
+            if (event.text == Key.PageDown && HistoryUi.shortcut(5, false)) { return accept; }
+        }
+        return reject;
+    }
+    VerticalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        padding: 3 * Theme.unit;
+        spacing: 2 * Theme.unit;
+        HorizontalLayout {
+            spacing: Theme.unit;
+            SectionTitle {
+                text: root.compact ? "剪贴板" : "历史记录";
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            if root.compact : ActionButton { label: "同步"; quiet: true; activated => { HistoryUi.command("sync"); } }
+            if root.compact : ActionButton { label: "设置"; quiet: true; activated => { HistoryUi.command("settings"); } }
+            if root.compact : ActionButton { label: "关闭"; quiet: true; activated => { HistoryUi.command("close"); } }
+            if !root.compact : ActionButton {
+                label: HistoryUi.pinned ? "已置顶" : "置顶窗口";
+                selected: HistoryUi.pinned;
+                activated => { HistoryUi.command("topmost"); }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.unit;
+            input := LineEdit {
+                accessible-label: "搜索剪贴板历史";
+                placeholder-text: "搜索剪贴板历史";
+                text <=> HistoryUi.keyword;
+                horizontal-stretch: 1;
+                min-height: 9 * Theme.unit;
+                edited(text) => { HistoryUi.search(text); }
+            }
+            ActionButton { label: "最新"; activated => { HistoryUi.command("latest"); } }
+        }
+        HorizontalLayout {
+            spacing: Theme.unit;
+            for label[index] in root.categories : ActionButton {
+                label: label;
+                min-width: 0;
+                horizontal-stretch: 1;
+                quiet: true;
+                selected: index == HistoryUi.filter;
+                activated => { HistoryUi.category(index); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 2 * Theme.unit;
+            list-focus := FocusScope {
+                horizontal-stretch: 2;
+                vertical-stretch: 1;
+                min-height: 50px;
+                list := ListView {
+                    accessible-label: "剪贴板条目";
+                    content-y <=> HistoryUi.offset;
+                    for row[index] in HistoryUi.rows : Rectangle {
+                        height: (root.compact ? 64px : 70px) * Theme.scale + Theme.unit;
+                        ClipItem {
+                            width: parent.width;
+                            x: 0;
+                            y: 0;
+                            compact: root.compact;
+                            item: row;
+                            active: index == HistoryUi.selection;
+                            clicked => { HistoryUi.row-click(index); }
+                            double-clicked => { HistoryUi.double-click(index); }
+                            action(command) => { HistoryUi.select(index); HistoryUi.command(command); }
+                        }
+                    }
+                }
+                if HistoryUi.rows.length == 0 : Note {
+                    text: HistoryUi.empty;
+                    width: parent.width;
+                    horizontal-alignment: center;
+                }
+            }
+            if !root.compact && root.width >= 630px : Rectangle {
+                min-width: 195px;
+                preferred-width: 248px;
+                horizontal-stretch: 1;
+                background: Theme.surface;
+                border-color: Theme.line;
+                border-width: 1px;
+                border-radius: Theme.radius;
+                VerticalLayout {
+                    padding: 3 * Theme.unit;
+                    spacing: 2 * Theme.unit;
+                    SectionTitle { text: "预览"; font-size: Theme.body; }
+                    Text {
+                        text: root.current.title;
+                        color: Theme.ink;
+                        font-size: Theme.body;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
+                    if HistoryUi.detail-image.width > 0 : Image {
+                        source: HistoryUi.detail-image;
+                        height: 124px;
+                        image-fit: contain;
+                    }
+                    Note {
+                        text: root.current.detail;
+                        vertical-stretch: 1;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.unit;
+            StatusBar { message: HistoryUi.status; horizontal-stretch: 1; }
+            if root.compact : ActionButton { label: "全部历史"; quiet: true; activated => { HistoryUi.command("history"); } }
+            if !root.compact : ActionButton {
+                label: "复制";
+                enabled: HistoryUi.selection >= 0;
+                activated => { HistoryUi.copy(false); }
+            }
+            if !root.compact : ActionButton {
+                label: "操作";
+                enabled: HistoryUi.selection >= 0;
+                activated => { operations.show(); }
+            }
+            operations := PopupWindow {
+                y: -108px;
+                width: 128px;
+                Rectangle {
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    border-radius: Theme.radius;
+                    VerticalLayout {
+                        padding: Theme.unit;
+                        ActionButton { label: root.current.pinned ? "取消置顶" : "置顶"; quiet: true; activated => { operations.close(); HistoryUi.command("pin"); } }
+                        ActionButton { label: root.current.favorite ? "取消收藏" : "收藏"; quiet: true; activated => { operations.close(); HistoryUi.command("favorite"); } }
+                        ActionButton { label: "删除"; quiet: true; activated => { operations.close(); HistoryUi.command("delete"); } }
+                    }
+                }
+            }
+        }
+    }
+    changed active => { if (root.active) { input.focus(); } }
+    out property <length> actual-list-height: list.height;
+    out property <bool> detail-visible: !root.compact && root.width >= 630px;
+}

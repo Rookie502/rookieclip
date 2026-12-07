@@ -1,0 +1,110 @@
+export global Theme {
+    in property <bool> dark;
+    in property <color> accent: #16736e;
+    in property <float> scale: 1;
+    out property <color> canvas: dark ? #141a20 : #f3f6f8;
+    out property <color> surface: dark ? #1b232b : #ffffff;
+    out property <color> rail: dark ? #11171d : #e9eff2;
+    out property <color> line: dark ? #35414b : #d8e1e6;
+    out property <color> ink: dark ? #edf3f7 : #18272e;
+    out property <color> muted: dark ? #aab8c3 : #526771;
+    out property <color> hover: dark ? #293540 : #e8eff2;
+    out property <color> selected: dark ? #263d3a : #dbefeb;
+    out property <color> active: dark ? #81d4bd : accent;
+    out property <color> warning: dark ? #ffbd84 : #954c1d;
+    out property <color> danger: dark ? #ffa9a0 : #a53e39;
+    out property <length> unit: 4px * scale;
+    out property <length> radius: 7px * scale;
+    out property <length> small: 11px * scale;
+    out property <length> body: 13px * scale;
+    out property <length> title: 17px * scale;
+}
+
+export component ActionButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    in property <bool> quiet;
+    callback activated();
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { if (root.enabled) { root.activated(); } }
+    min-width: caption.preferred-width + 5 * Theme.unit;
+    min-height: 8 * Theme.unit;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: focus.has-focus ? Theme.active : (quiet || primary ? transparent : Theme.line);
+    background: !enabled ? Theme.canvas : mouse.pressed ? Theme.line : primary ? Theme.accent :
+        selected ? Theme.selected : mouse.has-hover ? Theme.hover : quiet ? transparent : Theme.surface;
+    caption := Text {
+        text: root.label;
+        color: !root.enabled ? Theme.muted : root.primary ? white : root.selected ? Theme.active : Theme.ink;
+        font-size: Theme.body;
+        font-weight: root.primary || root.selected ? 600 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        width: parent.width - 2 * Theme.unit;
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.activated(); return accept; }
+            return reject;
+        }
+        mouse := TouchArea {
+            enabled: root.enabled;
+            clicked => { focus.focus(); root.activated(); }
+        }
+    }
+}
+
+export component SectionTitle inherits Text {
+    color: Theme.ink;
+    font-size: Theme.title;
+    font-weight: 650;
+}
+
+export component Note inherits Text {
+    color: Theme.muted;
+    font-size: Theme.small;
+    wrap: word-wrap;
+}
+
+export component StatusBar inherits Rectangle {
+    in property <string> message;
+    min-height: 8 * Theme.unit;
+    background: Theme.rail;
+    Note {
+        x: 3 * Theme.unit;
+        width: parent.width - 6 * Theme.unit;
+        height: parent.height;
+        text: root.message;
+        wrap: no-wrap;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+}
+
+export component Meter inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <float> fraction;
+    in property <bool> limited;
+    spacing: Theme.unit;
+    Text { text: root.label; color: Theme.ink; font-size: Theme.body; font-weight: 600; }
+    Rectangle {
+        height: 5px;
+        border-radius: 3px;
+        background: Theme.line;
+        Rectangle {
+            x: 0;
+            width: root.limited ? parent.width * min(1.0, max(0.0, root.fraction)) : 0px;
+            height: parent.height;
+            border-radius: 3px;
+            background: root.fraction >= 0.85 ? Theme.warning : Theme.active;
+        }
+    }
+    Note { text: root.value; }
+}

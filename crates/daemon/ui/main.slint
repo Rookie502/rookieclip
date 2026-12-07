@@ -1,0 +1,120 @@
+import { Palette } from "std-widgets.slint";
+import { ActionButton, Theme } from "design.slint";
+import { HistoryBody, HistoryUi, ClipRow } from "history.slint";
+import { PreferencesBody, PreferencesUi, SettingRow } from "settings.slint";
+import { SyncBody, SyncUi, DeviceRow } from "sync.slint";
+
+export { Theme, HistoryUi, ClipRow, PreferencesUi, SettingRow, SyncUi, DeviceRow }
+
+export component ManagerWindow inherits Window {
+    title: "RookieClip";
+    icon: @image-url("../resources/rookieclip.png");
+    default-font-family: "Microsoft YaHei UI";
+    default-font-size: Theme.body;
+    background: Theme.canvas;
+    preferred-width: 820px;
+    preferred-height: 680px;
+    min-width: 355px;
+    min-height: 345px;
+    in-out property <int> section;
+    callback navigate(int);
+    private property <[string]> sections: ["历史记录", "同步", "常规", "储存", "隐私", "关于"];
+    private property <bool> narrow: self.width < 590px;
+    public function focus-search() { if (root.section == 0) { history.search-focus(); } }
+    private property <bool> dark: Theme.dark;
+    changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+    init => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+    out property <length> history-list-height: history.actual-list-height;
+    out property <bool> history-has-detail: root.section == 0 && history.detail-visible;
+    VerticalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        Rectangle {
+            height: root.narrow ? 42px : 0px;
+            visible: root.narrow;
+            background: Theme.rail;
+            HorizontalLayout {
+                spacing: 2px;
+                padding: 5px;
+                for label[index] in root.sections : ActionButton {
+                    label: label;
+                    min-width: 0;
+                    horizontal-stretch: 1;
+                    selected: root.section == index;
+                    quiet: true;
+                    activated => { root.section = index; root.navigate(index); }
+                }
+            }
+        }
+        HorizontalLayout {
+            vertical-stretch: 1;
+            Rectangle {
+                width: root.narrow ? 0px : 136px * Theme.scale;
+                visible: !root.narrow;
+                background: Theme.rail;
+                VerticalLayout {
+                    padding: 3 * Theme.unit;
+                    spacing: Theme.unit;
+                    Text {
+                        text: "RookieClip";
+                        height: 12 * Theme.unit;
+                        font-size: Theme.title;
+                        color: Theme.ink;
+                        font-weight: 750;
+                        vertical-alignment: center;
+                    }
+                    for label[index] in root.sections : ActionButton {
+                        label: label;
+                        selected: root.section == index;
+                        quiet: true;
+                        activated => { root.section = index; root.navigate(index); }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                history := HistoryBody {
+                    width: parent.width;
+                    height: parent.height;
+                    active: root.section == 0;
+                    visible: root.section == 0;
+                }
+                if root.section == 1 : SyncBody { width: parent.width; height: parent.height; }
+                if root.section >= 2 : PreferencesBody {
+                    width: parent.width;
+                    height: parent.height;
+                    section: root.section;
+                }
+            }
+        }
+    }
+}
+
+export component QuickWindow inherits Window {
+    title: "RookieClip 快捷面板";
+    icon: @image-url("../resources/rookieclip.png");
+    default-font-family: "Microsoft YaHei UI";
+    default-font-size: Theme.body;
+    background: Theme.canvas;
+    preferred-width: 408px;
+    preferred-height: 552px;
+    min-width: 310px;
+    min-height: 270px;
+    no-frame: true;
+    always-on-top: true;
+    public function focus-search() { body.search-focus(); }
+    private property <bool> dark: Theme.dark;
+    changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+    init => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+    out property <length> history-list-height: body.actual-list-height;
+    body := HistoryBody {
+        x: 0;
+        y: 0;
+        compact: true;
+        width: parent.width;
+        height: parent.height;
+    }
+}

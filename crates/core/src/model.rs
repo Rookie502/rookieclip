@@ -66,7 +66,8 @@ impl ClipboardContent {
     }
 }
 
-pub(crate) fn text_hash(text: &str) -> [u8; 32] {
+/// Identifies the normalized plain-text representation of a capture.
+pub fn text_hash(text: &str) -> [u8; 32] {
     Sha256::digest(normalized_text(text).as_bytes()).into()
 }
 

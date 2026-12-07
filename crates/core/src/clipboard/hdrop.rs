@@ -15,7 +15,7 @@ pub(super) fn offers_copy(effect: u32) -> bool {
     effect & COPY != 0 && effect & MOVE == 0
 }
 
-pub(super) fn decode(data: &[u8]) -> Option<FileDrop> {
+pub(crate) fn decode(data: &[u8]) -> Option<FileDrop> {
     if data.len() < HEADER_SIZE || data.len() > MAX_DROP_BYTES {
         return None;
     }
@@ -43,7 +43,7 @@ pub(super) fn decode(data: &[u8]) -> Option<FileDrop> {
     None
 }
 
-pub(super) fn encode(drop: &FileDrop) -> Vec<u8> {
+pub(crate) fn encode(drop: &FileDrop) -> Vec<u8> {
     let mut bytes = vec![0; HEADER_SIZE];
     bytes[..4].copy_from_slice(&(HEADER_SIZE as u32).to_le_bytes());
     bytes[16..20].copy_from_slice(&1_u32.to_le_bytes());

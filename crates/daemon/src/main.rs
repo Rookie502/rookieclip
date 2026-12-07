@@ -21,8 +21,13 @@ enum CaptureEvent {
         payload: rookieclip_core::transport::ClipboardPayload,
         epoch: u64,
         sequence: u32,
+        sync_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        node_id: String,
     },
 }
+
+#[cfg(windows)]
+type SharedPreferences = std::sync::Arc<std::sync::RwLock<rookieclip_core::config::Preferences>>;
 
 #[cfg(windows)]
 struct RemoteWrite {
@@ -30,6 +35,7 @@ struct RemoteWrite {
     epoch: u64,
     sequence: u32,
     due: std::time::Instant,
+    sync_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[cfg(windows)]
@@ -61,10 +67,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         (None, None, None) if command.is_none() => capture(false)?,
         (Some("--sync"), None, None) => capture(true)?,
         #[cfg(windows)]
-        (Some("--ui" | "--panel"), mode, None)
+        (Some("--ui" | "--panel" | "--popup"), mode, None)
             if mode.is_none() || mode.as_deref() == Some(std::ffi::OsStr::new("--sync")) =>
         {
-            desktop::run(history_path()?, mode.is_some(), option == Some("--ui"))?;
+            let launch = match option {
+                Some("--ui") => desktop::Launch::History,
+                Some("--popup") => desktop::Launch::Quick,
+                _ => desktop::Launch::Hidden,
+            };
+            desktop::run(history_path()?, mode.is_some(), launch)?;
         }
         #[cfg(windows)]
         (Some("--devices"), None, None) => sync::devices()?,
@@ -76,10 +87,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             sync::pair(&history_path()?, address, option == Some("--pair-host"))?;
         }
         (Some("--history"), None, None) => print_history(None)?,
-        (Some("--entries"), None, None) => print_json_lines(History::recent_entries(
-            &history_path()?,
-            Settings::default().max_history_entries,
-        )?)?,
+        (Some("--entries"), None, None) => {
+            let path = history_path()?;
+            print_json_lines(History::recent_entries(
+                &path,
+                History::preferences(&path)?.history_entries,
+            )?)?;
+        }
         (Some("--search"), Some(keyword), None) => {
             let keyword = keyword
                 .to_str()
@@ -90,7 +104,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         (Some("--help" | "-h"), None, None) => {
             println!("Usage: rookieclip-daemon [--history | --entries | --search <keyword> | --diagnose]");
             println!("Tailscale: --devices, --pair-host <IPv4>, --pair-join <IPv4>, --sync");
-            println!("Windows history: --ui [--sync], or --panel [--sync] to start hidden. Set ROOKIECLIP_HOTKEY to change Alt+V.");
+            println!("Windows desktop: --popup [--sync] opens the quick panel, --ui [--sync] opens history, --panel [--sync] starts in the tray.");
             println!(
                 "While capturing, enter pause, resume, or writeback <id> in the daemon terminal."
             );
@@ -114,7 +128,7 @@ fn history_path() -> io::Result<PathBuf> {
 
 fn print_history(keyword: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     let path = history_path()?;
-    let limit = Settings::default().max_history_entries;
+    let limit = History::preferences(&path)?.history_entries;
     let history = match keyword {
         Some(word) => History::search_text(&path, word, limit)?,
         None => History::recent_text(&path, limit)?,
@@ -136,83 +150,180 @@ fn print_json_lines<T: serde::Serialize>(
 
 #[cfg(windows)]
 fn capture(networked: bool) -> rookieclip_core::Result<()> {
+    let path = history_path()?;
+    let preferences = std::sync::Arc::new(std::sync::RwLock::new(History::preferences(&path)?));
+    capture_session(path, networked, preferences, None)
+}
+
+#[cfg(windows)]
+fn capture_session(
+    path: PathBuf,
+    networked: bool,
+    preferences: SharedPreferences,
+    desktop: Option<(std::sync::mpsc::Receiver<sync::Request>, sync::Report)>,
+) -> rookieclip_core::Result<()> {
     use std::collections::VecDeque;
+    use std::sync::atomic::Ordering;
     use std::sync::mpsc;
     use std::sync::Arc;
     use std::thread;
     use std::time::{Duration, Instant};
 
     use rookieclip_core::clipboard;
-    use rookieclip_core::transport::{ClipboardPayload, MAX_TEXT_BYTES};
+    use rookieclip_core::config::looks_sensitive;
+    use rookieclip_core::storage::ClipOrigin;
 
-    let path = history_path()?;
-    let settings = Settings::default();
+    let mut settings = preferences.read().unwrap().storage();
     let mut history = History::open(&path)?;
     let source = history.local_source()?;
     prune_history(&mut history, &settings);
     let control = Arc::new(clipboard::CaptureControl::default());
     let (output, captures) = mpsc::sync_channel(16);
-    let outbound = if networked {
-        Some(sync::start(
-            &history,
-            &path,
+    let mut network = None;
+    let start = |history: &History, path: &std::path::Path| {
+        sync::start(
+            history,
+            path,
             Arc::clone(&control),
             output.clone(),
-        )?)
-    } else {
-        None
+            preferences.clone(),
+        )
     };
+    let set_state = |state| {
+        if let Some((_, report)) = &desktop {
+            *report.lock().unwrap() = state;
+        }
+    };
+    if networked || (desktop.is_some() && history.sync_enabled()?) {
+        set_state(sync::State::Starting);
+        match start(&history, &path) {
+            Ok(session) => {
+                set_state(session.state.clone());
+                network = Some(session);
+            }
+            Err(error) if desktop.is_some() => {
+                tracing::warn!(%error, "clipboard capture will continue without synchronization");
+                set_state(sync::State::Failed(sync::describe(&error)));
+            }
+            Err(error) => return Err(error),
+        }
+    }
     let command_control = Arc::clone(&control);
     let (writebacks, requests) = mpsc::sync_channel(8);
     let writeback_control = Arc::clone(&control);
+    let writer_path = path.clone();
+    let writer_preferences = preferences.clone();
     thread::Builder::new()
         .name("clipboard-writeback".into())
-        .spawn(move || write_history_entries(&path, requests, &source, &writeback_control))?;
+        .spawn(move || {
+            write_history_entries(
+                &writer_path,
+                requests,
+                &source,
+                &writeback_control,
+                &writer_preferences,
+            )
+        })?;
     let command_writebacks = writebacks.clone();
     thread::Builder::new()
         .name("clipboard-commands".into())
         .spawn(move || commands(&command_control, command_writebacks))?;
     let reader_control = Arc::clone(&control);
+    let reader_output = output.clone();
     let reader = thread::Builder::new()
         .name("clipboard-reader".into())
-        .spawn(move || clipboard::watch(output, &reader_control, &source, CaptureEvent::Local))?;
+        .spawn(move || {
+            clipboard::watch(reader_output, &reader_control, &source, CaptureEvent::Local)
+        })?;
 
     // In the headless host, the main thread owns all database writes.
     let mut last_local_copy = None;
     let mut last_cleanup = Instant::now();
     let mut recent_remote: VecDeque<([u8; 32], Instant)> = VecDeque::new();
+    let mut last_local_hash = None;
     while !reader.is_finished() {
-        match captures.recv_timeout(Duration::from_secs(1)) {
+        let updated_settings = preferences.read().unwrap().storage();
+        if updated_settings != settings {
+            settings = updated_settings;
+            prune_history(&mut history, &settings);
+        }
+        if let Some((requests, _)) = &desktop {
+            if let Ok(request) = requests.try_recv() {
+                let result = if !request.enable {
+                    drop(network.take());
+                    set_state(sync::State::Off);
+                    Ok(())
+                } else if network.is_some() {
+                    Ok(())
+                } else {
+                    set_state(sync::State::Starting);
+                    match start(&history, &path) {
+                        Ok(session) => {
+                            set_state(session.state.clone());
+                            network = Some(session);
+                            Ok(())
+                        }
+                        Err(error) => {
+                            let message = sync::describe(&error);
+                            set_state(sync::State::Failed(message.clone()));
+                            Err(message)
+                        }
+                    }
+                };
+                let result = result.and_then(|()| {
+                    if request.remember {
+                        history
+                            .set_sync_enabled(request.enable)
+                            .map_err(|err| err.to_string())?;
+                    }
+                    Ok(())
+                });
+                let _ = request.done.send(result);
+            }
+        }
+        match captures.recv_timeout(Duration::from_millis(if desktop.is_some() {
+            100
+        } else {
+            1000
+        })) {
             Ok(CaptureEvent::Local(capture)) if control.accepts(&capture) => {
+                let pref = preferences.read().unwrap().clone();
+                let content = &capture.content;
+                if pref.private_mode
+                    || pref.ignored_source(capture.application.as_deref())
+                    || (content.files.is_none()
+                        && content.image.is_none()
+                        && content.text.trim().chars().count() < pref.min_text_chars as usize)
+                {
+                    last_local_hash = None;
+                    continue;
+                }
+                let hash = content.hash();
+                if pref.ignore_duplicates && last_local_hash == Some(hash) {
+                    continue;
+                }
+                last_local_hash = Some(hash);
                 last_local_copy = Some(Instant::now());
-                if capture.content.files.is_none() {
-                    match history.insert_content(&capture.content) {
-                        Ok(()) => tracing::info!(
-                            image = capture.content.image.is_some(),
-                            html = capture.content.html.is_some(),
-                            "saved clipboard entry"
-                        ),
+                let origin = capture
+                    .application
+                    .map_or(ClipOrigin::Unknown, ClipOrigin::App);
+                if permits_history(&pref, content) {
+                    match history.insert_content_from(content, origin) {
+                        Ok(()) => tracing::info!("saved clipboard entry"),
                         Err(err) => tracing::warn!(error = %err, "could not save clipboard entry"),
                     }
                 }
-                if let Some(sender) = &outbound {
-                    if capture.content.files.is_some()
-                        || capture.content.image.is_some()
-                        || (capture.content.html.is_none()
-                            && capture.content.text.len() <= MAX_TEXT_BYTES)
-                    {
+                let may_send = (!pref.keep_sensitive_local || !looks_sensitive(&content.text))
+                    && (content.image.is_none() || pref.sync_images)
+                    && (content.files.is_none() || pref.sync_files);
+                if let Some(session) = network.as_ref().filter(|_| may_send) {
+                    if let Some((hash, payload)) = sync_payload(capture.content) {
                         recent_remote
                             .retain(|(_, received)| received.elapsed() < Duration::from_secs(5));
-                        let hash = capture.content.hash();
                         if recent_remote.iter().any(|(received, _)| *received == hash) {
                             tracing::debug!("suppressed recently received clipboard content");
                         } else {
-                            let payload = match (capture.content.files, capture.content.image) {
-                                (Some(files), _) => ClipboardPayload::Files(files),
-                                (None, Some(image)) => ClipboardPayload::Image(image),
-                                (None, None) => ClipboardPayload::Text(capture.content.text),
-                            };
-                            if sender.try_send(payload).is_err() {
+                            if session.outbound.try_send(payload).is_err() {
                                 tracing::warn!("Tailscale send queue is unavailable");
                             }
                         }
@@ -223,13 +334,23 @@ fn capture(networked: bool) -> rookieclip_core::Result<()> {
                 payload,
                 epoch,
                 sequence,
-            }) if control.is_current(epoch) => {
+                sync_active,
+                node_id,
+            }) if sync_active.load(Ordering::Acquire) && control.is_current(epoch) => {
+                let pref = preferences.read().unwrap().clone();
+                if pref.private_mode {
+                    continue;
+                }
+                last_local_hash = None;
                 let kind = payload.kind();
                 let content = payload.into_content();
-                if content.files.is_none() {
-                    if let Err(err) = history.insert_content(&content) {
+                if permits_history(&pref, &content) {
+                    let origin = ClipOrigin::Device {
+                        node_id,
+                        name: String::new(),
+                    };
+                    if let Err(err) = history.insert_content_from(&content, origin) {
                         tracing::warn!(error = %err, kind, "could not save received clipboard content");
-                        continue;
                     }
                 }
                 if recent_remote.len() == 64 {
@@ -245,6 +366,7 @@ fn capture(networked: bool) -> rookieclip_core::Result<()> {
                         epoch,
                         sequence,
                         due,
+                        sync_active,
                     }))
                     .is_err()
                 {
@@ -268,6 +390,68 @@ fn capture(networked: bool) -> rookieclip_core::Result<()> {
     reader
         .join()
         .map_err(|_| io::Error::other("clipboard reader panicked"))?
+}
+
+#[cfg(windows)]
+fn permits_history(
+    pref: &rookieclip_core::config::Preferences,
+    content: &rookieclip_core::model::ClipboardContent,
+) -> bool {
+    use rookieclip_core::config::MIB;
+    if let Some(image) = &content.image {
+        return pref.save_images && image.png().len() as u64 <= u64::from(pref.image_mib) * MIB;
+    }
+    if let Some(files) = &content.files {
+        return pref.save_files
+            && files.paths().iter().all(|path| {
+                std::fs::metadata(path).is_ok_and(|meta| {
+                    !meta.is_file() || meta.len() <= u64::from(pref.file_history_mib) * MIB
+                })
+            });
+    }
+    true
+}
+
+#[cfg(windows)]
+fn sync_payload(
+    content: rookieclip_core::model::ClipboardContent,
+) -> Option<([u8; 32], rookieclip_core::transport::ClipboardPayload)> {
+    use rookieclip_core::model::text_hash;
+    use rookieclip_core::transport::{ClipboardPayload, MAX_TEXT_BYTES};
+
+    if content.files.is_some() || content.image.is_some() {
+        let hash = content.hash();
+        let payload = match (content.files, content.image) {
+            (Some(files), _) => ClipboardPayload::Files(files),
+            (None, Some(image)) => ClipboardPayload::Image(image),
+            (None, None) => unreachable!(),
+        };
+        Some((hash, payload))
+    } else if !content.text.is_empty() && content.text.len() <= MAX_TEXT_BYTES {
+        Some((
+            text_hash(&content.text),
+            ClipboardPayload::Text(content.text),
+        ))
+    } else {
+        None
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use rookieclip_core::model::{text_hash, ClipboardContent};
+    use rookieclip_core::transport::ClipboardPayload;
+
+    #[test]
+    fn rich_text_with_plain_representation_uses_the_plain_sync_hash() {
+        let text = "浏览器复制的文本";
+        let mut capture = ClipboardContent::plain(text.into());
+        capture.html = Some(format!("<b>{text}</b>"));
+        let (hash, payload) = sync_payload(capture).expect("rich copy has transportable text");
+        assert_eq!(hash, text_hash(text));
+        assert!(matches!(payload, ClipboardPayload::Text(value) if value == text));
+    }
 }
 
 #[cfg(windows)]
@@ -316,6 +500,7 @@ fn write_history_entries(
     requests: std::sync::mpsc::Receiver<Writeback>,
     source: &[u8; 32],
     control: &rookieclip_core::clipboard::CaptureControl,
+    preferences: &SharedPreferences,
 ) {
     use std::sync::mpsc::RecvTimeoutError;
     use std::time::Instant;
@@ -330,6 +515,13 @@ fn write_history_entries(
                 Ok(request) => request,
                 Err(RecvTimeoutError::Timeout) => {
                     let remote = pending.take().expect("remote write is pending");
+                    if !remote
+                        .sync_active
+                        .load(std::sync::atomic::Ordering::Acquire)
+                        || preferences.read().unwrap().private_mode
+                    {
+                        continue;
+                    }
                     sequence = sequence.wrapping_add(1);
                     match clipboard::apply_remote(
                         &remote.content,

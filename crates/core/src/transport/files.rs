@@ -21,7 +21,7 @@ const CHUNK_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_MANIFEST: usize = 1024 * 1024;
 const MAX_ENTRIES: usize = 2048;
 const MAX_DEPTH: usize = 32;
-const MAX_TRANSFER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub(super) const MAX_TRANSFER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_CACHE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_CACHED_TRANSFERS: usize = 128;
 
@@ -46,7 +46,7 @@ pub(super) struct OutgoingFiles {
 }
 
 impl OutgoingFiles {
-    pub(super) fn prepare(drop: &FileDrop) -> Result<Self> {
+    pub(super) fn prepare(drop: &FileDrop, limit: u64) -> Result<Self> {
         let mut plan = Self {
             entries: Vec::new(),
             sources: Vec::new(),
@@ -66,7 +66,9 @@ impl OutgoingFiles {
             let name = unique_root(original, metadata.is_dir(), &mut top_names)?;
             plan.walk(path, vec![name])?;
         }
-        validate(&plan.entries)?;
+        if validate(&plan.entries)? > limit {
+            return Err(protocol_error("文件批次超过本机设置的同步上限"));
+        }
         Ok(plan)
     }
 
@@ -208,7 +210,7 @@ impl FileCache {
         })
     }
 
-    pub(super) fn receive(&self, session: &mut Session) -> Result<ReceivedDrop> {
+    pub(super) fn receive(&self, session: &mut Session, limit: u64) -> Result<ReceivedDrop> {
         session.set_deadline(CHUNK_TIMEOUT);
         let mut len = [0; 4];
         session.read_exact(&mut len)?;
@@ -220,6 +222,9 @@ impl FileCache {
         session.read_exact(&mut bytes)?;
         let entries: Vec<Entry> = serde_json::from_slice(&bytes)?;
         let total = validate(&entries)?;
+        if total > limit {
+            return Err(protocol_error("文件批次超过接收端设置的同步上限"));
+        }
         self.check_capacity(total)?;
         let mut stage = Stage::new(&self.root)?;
         session.write_all(&ACCEPTED)?;

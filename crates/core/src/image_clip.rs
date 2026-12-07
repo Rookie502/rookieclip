@@ -32,6 +32,12 @@ pub struct ClipboardImage {
     hash: [u8; 32],
 }
 
+pub(crate) fn thumbnail(png: &[u8], width: u32, height: u32) -> Result<RgbaImage> {
+    Ok(DynamicImage::ImageRgba8(decode_png(png)?)
+        .thumbnail(width, height)
+        .into_rgba8())
+}
+
 impl ClipboardImage {
     /// Validates a PNG from transport or local history before handing it to Windows.
     pub fn from_png(png: Vec<u8>) -> Result<Self> {

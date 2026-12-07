@@ -131,14 +131,14 @@ pub fn is_tailnet_ipv4(ip: Ipv4Addr) -> bool {
 
 /// Runs `tailscale status --json` and parses the result.
 ///
-/// Tries `tailscale` from `PATH` first, then the default Windows install
-/// location. Returns [`Error::TailscaleMissing`] when no CLI could be run.
+/// Prefers the default Windows installation, then looks for `tailscale` on `PATH`.
 pub fn read_status() -> Result<Status> {
     let mut last_error = None;
 
     for cli in cli_candidates() {
         match run(&cli) {
             Ok(status) => return Ok(status),
+            Err(Error::TailscaleAccessDenied) => return Err(Error::TailscaleAccessDenied),
             Err(err) => last_error = Some(err),
         }
     }
@@ -147,12 +147,12 @@ pub fn read_status() -> Result<Status> {
 }
 
 fn cli_candidates() -> Vec<PathBuf> {
-    let mut candidates = vec![PathBuf::from("tailscale")];
-
-    #[cfg(windows)]
-    candidates.push(PathBuf::from(WINDOWS_CLI));
-
-    candidates
+    [
+        #[cfg(windows)]
+        PathBuf::from(WINDOWS_CLI),
+        PathBuf::from("tailscale"),
+    ]
+    .into()
 }
 
 fn run(cli: &Path) -> Result<Status> {
@@ -197,6 +197,14 @@ fn run(cli: &Path) -> Result<Status> {
     if !exit.success() {
         let stderr = String::from_utf8_lossy(&stderr);
         let detail = stderr.trim();
+        let lower = detail.to_ascii_lowercase();
+        if lower.contains("tailscaled")
+            && (lower.contains("access is denied")
+                || lower.contains("permission denied")
+                || detail.contains("拒绝访问"))
+        {
+            return Err(Error::TailscaleAccessDenied);
+        }
         let message = if detail.is_empty() {
             format!("exit status {exit}")
         } else {

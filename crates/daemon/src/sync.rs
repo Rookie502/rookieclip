@@ -1,18 +1,37 @@
 use std::io::{self, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
-use std::sync::{mpsc, Arc};
-use std::thread;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use rookieclip_core::clipboard::{self, CaptureControl};
 use rookieclip_core::config::DEFAULT_PORT;
 use rookieclip_core::discovery::tailscale::{self, Peer, Status};
 use rookieclip_core::storage::{History, PairedPeer};
-use rookieclip_core::transport::{self, ClipboardPayload, ClipboardReceiver, FileCache};
+use rookieclip_core::transport::{
+    self, ClipboardPayload, ClipboardReceiver, FileCache, TransferLimits,
+};
 use rookieclip_core::Result;
 
-use super::CaptureEvent;
+use super::{CaptureEvent, SharedPreferences};
+
+pub(super) fn describe(error: &rookieclip_core::Error) -> String {
+    match error {
+        rookieclip_core::Error::TailscaleAccessDenied => {
+            "当前进程无法读取 Tailscale。请退出 RookieClip，再从管理员 PowerShell 启动。".into()
+        }
+        rookieclip_core::Error::TailscaleMissing => {
+            "未找到 Tailscale 客户端。请安装并登录后刷新设备。".into()
+        }
+        rookieclip_core::Error::TailscaleFailed(_) | rookieclip_core::Error::TailscaleParse(_) => {
+            tracing::warn!(%error, "could not read Tailscale status");
+            "无法读取 Tailscale 状态。请确认 Tailscale 正在运行并已登录，再刷新设备。".into()
+        }
+        _ => error.to_string(),
+    }
+}
 
 pub(super) fn devices() -> Result<()> {
     let status = tailscale::read_status()?;
@@ -25,6 +44,40 @@ pub(super) fn devices() -> Result<()> {
 
 pub(super) fn pair(path: &Path, address: &str, host: bool) -> Result<()> {
     let address: Ipv4Addr = address.parse().map_err(io::Error::other)?;
+    let role = if host {
+        PairRole::Host
+    } else {
+        PairRole::Join(prompt("Enter the six-digit pairing code: ")?)
+    };
+    let peer = pair_device(
+        path,
+        address,
+        role,
+        |peer, code| {
+            println!("Pairing code for {}: {code}", peer.host_name);
+            io::stdout().flush()?;
+            Ok(())
+        },
+        || false,
+        confirm,
+    )?;
+    println!("Paired with {}", peer.host_name);
+    Ok(())
+}
+
+pub(super) enum PairRole {
+    Host,
+    Join(String),
+}
+
+pub(super) fn pair_device(
+    path: &Path,
+    address: Ipv4Addr,
+    role: PairRole,
+    invite: impl FnOnce(&Peer, &str) -> Result<()>,
+    cancelled: impl Fn() -> bool,
+    confirm: impl FnOnce(&str) -> Result<bool>,
+) -> Result<Peer> {
     let status = tailscale::read_status()?;
     let local = status.local_address()?;
     let peer = online(&status)
@@ -35,22 +88,24 @@ pub(super) fn pair(path: &Path, address: &str, host: bool) -> Result<()> {
         })?;
     let history = History::open(path)?;
     let identity = transport::load_identity(&history)?;
-    let fingerprint = if host {
-        let listener = TcpListener::bind((local, DEFAULT_PORT))?;
-        let code = transport::pairing_code()?;
-        println!("Pairing code for {}: {code}", peer.host_name);
-        io::stdout().flush()?;
-        transport::pair_host(listener, address, &identity, &code, confirm)?
-    } else {
-        let code = prompt("Enter the six-digit pairing code: ")?;
-        transport::pair_join(endpoint(address), &identity, &code, confirm)?
+    let fingerprint = match role {
+        PairRole::Host => {
+            let listener = bind(local)?;
+            let code = transport::pairing_code()?;
+            invite(&peer, &code)?;
+            transport::pair_host_until(listener, address, &identity, &code, &cancelled, confirm)?
+        }
+        PairRole::Join(code) => transport::pair_join(endpoint(address), &identity, &code, confirm)?,
     };
+    if cancelled() {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "pairing cancelled").into());
+    }
     history.pin_peer(&PairedPeer {
-        node_id: peer.node_id,
+        node_id: peer.node_id.clone(),
         fingerprint,
     })?;
-    println!("Paired with {}", peer.host_name);
-    Ok(())
+    history.remember_device(&peer.node_id, &peer.host_name)?;
+    Ok(peer)
 }
 
 fn confirm(check: &str) -> Result<bool> {
@@ -70,7 +125,7 @@ fn prompt(message: &str) -> Result<String> {
     Ok(line.trim().into())
 }
 
-fn online(status: &Status) -> Vec<Peer> {
+pub(super) fn online(status: &Status) -> Vec<Peer> {
     status
         .online_peers()
         .into_iter()
@@ -82,20 +137,83 @@ fn endpoint(address: Ipv4Addr) -> SocketAddr {
     (address, DEFAULT_PORT).into()
 }
 
+fn bind(address: Ipv4Addr) -> Result<TcpListener> {
+    TcpListener::bind(endpoint(address)).map_err(|err| {
+        io::Error::new(
+            err.kind(),
+            format!("监听 {} 失败：{err}", endpoint(address)),
+        )
+        .into()
+    })
+}
+
+#[derive(Clone, Default)]
+pub(super) enum State {
+    #[default]
+    Off,
+    Starting,
+    Running(Ipv4Addr, Arc<Mutex<Activity>>),
+    Failed(String),
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Activity {
+    pub sent: Option<(String, String)>,
+    pub received: Option<String>,
+}
+
+pub(super) type Report = Arc<Mutex<State>>;
+
+pub(super) struct Request {
+    pub enable: bool,
+    pub remember: bool,
+    pub done: mpsc::Sender<std::result::Result<(), String>>,
+}
+
+pub(super) struct Session {
+    pub outbound: mpsc::SyncSender<ClipboardPayload>,
+    pub state: State,
+    active: Arc<AtomicBool>,
+    accepting: Option<JoinHandle<()>>,
+    incoming: Arc<Mutex<Option<TcpStream>>>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.active.store(false, Ordering::Release);
+        if let Some(socket) = self.incoming.lock().unwrap().as_ref() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+        if let Some(accepting) = self.accepting.take() {
+            let _ = accepting.join();
+        }
+    }
+}
+
 pub(super) fn start(
     history: &History,
     history_path: &Path,
     control: Arc<CaptureControl>,
     events: mpsc::SyncSender<CaptureEvent>,
-) -> Result<mpsc::SyncSender<ClipboardPayload>> {
+    preferences: SharedPreferences,
+) -> Result<Session> {
     let status = tailscale::read_status()?;
     let local = status.local_address()?;
     let peers = history.paired_peers()?;
     if peers.is_empty() {
         return Err(io::Error::other("pair a device before starting --sync").into());
     }
+    if let Some(nodes) = &status.peers {
+        for node in nodes
+            .values()
+            .filter(|node| peers.iter().any(|peer| peer.node_id == node.id))
+        {
+            history.remember_device(&node.id, &node.host_name)?;
+        }
+    }
     let identity = transport::load_identity(history)?;
-    let listener = TcpListener::bind(endpoint(local))?;
+    let listener = bind(local)?;
+    listener.set_nonblocking(true)?;
     let cache = FileCache::for_database(history_path)?;
     let receiver = ClipboardReceiver::new(
         &identity,
@@ -103,51 +221,100 @@ pub(super) fn start(
     )?
     .with_file_cache(cache.clone());
     let (outbound, payloads) = mpsc::sync_channel::<ClipboardPayload>(4);
-    thread::Builder::new()
+    let active = Arc::new(AtomicBool::new(true));
+    let receiving = active.clone();
+    let sending = active.clone();
+    let incoming = Arc::new(Mutex::new(None));
+    let current_socket = incoming.clone();
+    let activity = Arc::new(Mutex::new(Activity::default()));
+    let receive_activity = activity.clone();
+    let send_activity = activity.clone();
+    let receive_peers = peers.clone();
+    let receive_preferences = preferences.clone();
+    let accepting = thread::Builder::new()
         .name("tailnet-receive".into())
         .spawn(move || {
-            for socket in listener.incoming() {
-                let socket = match socket {
-                    Ok(socket) => socket,
+            while receiving.load(Ordering::Acquire) {
+                let (socket, remote) = match listener.accept() {
+                    Ok(connection) => connection,
+                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(25));
+                        continue;
+                    }
                     Err(err) => {
                         tracing::warn!(error = %err, "Tailscale listener stopped");
                         break;
                     }
                 };
-                if !matches!(socket.peer_addr().map(|address| address.ip()),
-                         Ok(IpAddr::V4(address)) if tailscale::is_tailnet_ipv4(address))
+                if !matches!(remote.ip(), IpAddr::V4(address) if tailscale::is_tailnet_ipv4(address))
                 {
                     continue;
                 }
                 let Some(epoch) = control.running_epoch() else {
                     continue;
                 };
+                let limits = {
+                    let pref = receive_preferences.read().unwrap();
+                    if pref.private_mode { continue; }
+                    TransferLimits::from(&*pref)
+                };
+                let Ok(copy) = socket.try_clone() else { continue };
+                {
+                    let mut current = current_socket.lock().unwrap();
+                    if !receiving.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if socket.set_nonblocking(false).is_err() {
+                        continue;
+                    }
+                    *current = Some(copy);
+                }
                 let sequence = clipboard::sequence();
-                if let Err(err) = receiver.receive(socket, |_, payload| {
-                    if !control.is_current(epoch) {
+                let mut peer_id = None;
+                let result = receiver.receive_with_limits(socket, limits, |fingerprint, payload| {
+                    if !receiving.load(Ordering::Acquire) || !control.is_current(epoch) || receive_preferences.read().unwrap().private_mode {
                         return Err(io::Error::other(
                             "clipboard capture changed during the transfer",
                         )
                         .into());
                     }
+                    let peer = receive_peers.iter().find(|peer| peer.fingerprint == fingerprint)
+                        .ok_or_else(|| io::Error::other("未找到已验证的设备"))?;
+                    peer_id = Some(peer.node_id.clone());
                     let event = CaptureEvent::Remote {
                         payload,
                         epoch,
                         sequence,
+                        sync_active: receiving.clone(),
+                        node_id: peer.node_id.clone(),
                     };
                     events
                         .try_send(event)
                         .map_err(|err| io::Error::other(err.to_string()))?;
                     Ok(())
-                }) {
-                    tracing::debug!(error = %err, "dropped incoming Tailscale connection");
+                });
+                *current_socket.lock().unwrap() = None;
+                match result {
+                    Ok(()) => receive_activity.lock().unwrap().received = peer_id,
+                    Err(err) => tracing::debug!(error = %err, "dropped incoming Tailscale connection"),
                 }
             }
+            receiving.store(false, Ordering::Release);
         })?;
+    let session = Session {
+        outbound,
+        state: State::Running(local, activity),
+        active,
+        accepting: Some(accepting),
+        incoming,
+    };
     thread::Builder::new().name("tailnet-send".into()).spawn(move || {
         let mut routes = online(&status);
         let mut checked_at = Instant::now();
         for payload in payloads {
+            if !sending.load(Ordering::Acquire) {
+                break;
+            }
             if matches!(&payload, ClipboardPayload::Files(files) if cache.contains(files)) {
                 tracing::debug!("ignored file selection from the receive cache");
                 continue;
@@ -166,16 +333,33 @@ pub(super) fn start(
                 }
             }
             for peer in &peers {
+                if !sending.load(Ordering::Acquire) {
+                    break;
+                }
                 if let Some(route) = routes.iter().find(|route| route.node_id == peer.node_id) {
                     let kind = payload.kind();
-                    match transport::send_clipboard(endpoint(route.ipv4), &identity, peer.fingerprint, &payload) {
-                        Ok(()) => tracing::info!(peer = %route.host_name, kind, "sent clipboard content"),
-                        Err(err) => tracing::warn!(peer = %route.host_name, kind, error = %err, "could not send clipboard content"),
+                    let limits = {
+                        let pref = preferences.read().unwrap();
+                        if pref.private_mode || (pref.keep_sensitive_local
+                            && matches!(&payload, ClipboardPayload::Text(text) if rookieclip_core::config::looks_sensitive(text))) {
+                            continue;
+                        }
+                        TransferLimits::from(&*pref)
+                    };
+                    match transport::send_clipboard_with_limits(endpoint(route.ipv4), &identity, peer.fingerprint, &payload, limits) {
+                        Ok(()) => {
+                            send_activity.lock().unwrap().sent = Some((peer.node_id.clone(), "已送达".into()));
+                            tracing::info!(peer = %route.host_name, kind, "sent clipboard content");
+                        }
+                        Err(err) => {
+                            send_activity.lock().unwrap().sent = Some((peer.node_id.clone(), format!("失败：{err}")));
+                            tracing::warn!(peer = %route.host_name, kind, error = %err, "could not send clipboard content");
+                        }
                     }
                 }
             }
         }
     })?;
     tracing::info!(address = %local, port = DEFAULT_PORT, "Tailscale clipboard sync listening");
-    Ok(outbound)
+    Ok(session)
 }

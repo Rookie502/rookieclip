@@ -1,11 +1,12 @@
 //! Windows clipboard capture. The listener, reader and storage run on
 //! separate threads.
 
-mod hdrop;
+pub(crate) mod hdrop;
 mod html;
 mod listener;
 mod reader;
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
@@ -64,6 +65,7 @@ impl CaptureControl {
 pub struct Capture {
     state: u64,
     pub content: ClipboardContent,
+    pub application: Option<PathBuf>,
 }
 
 /// Writes a selected local history item without recapturing it as a new copy.
@@ -78,8 +80,18 @@ pub fn writeback_sequence(
     source: &[u8; 32],
     sequence: u64,
 ) -> Result<u32> {
-    reader::write(content, source, sequence, || true)?
+    writeback_if(content, source, sequence, || true)?
         .ok_or_else(|| std::io::Error::other("clipboard write was cancelled").into())
+}
+
+/// Checks permission with the clipboard locked, just before replacing its contents.
+pub fn writeback_if(
+    content: &ClipboardContent,
+    source: &[u8; 32],
+    sequence: u64,
+    permitted: impl FnOnce() -> bool,
+) -> Result<Option<u32>> {
+    reader::write(content, source, sequence, permitted)
 }
 
 pub fn sequence() -> u32 {
@@ -136,15 +148,20 @@ pub fn watch<T>(
     let listener = listener::Listener::start(dirty)?;
     tracing::info!("watching for Windows clipboard text, HTML, images and files");
 
-    while updates.recv().is_ok() {
+    while let Ok(mut notice) = updates.recv() {
         let end = Instant::now() + MAX_DEBOUNCE;
         loop {
             let wait = end
                 .saturating_duration_since(Instant::now())
                 .min(QUIET_PERIOD);
             match updates.recv_timeout(wait) {
-                Ok(()) if Instant::now() < end => continue,
-                Ok(()) | Err(RecvTimeoutError::Timeout) => break,
+                Ok(latest) => {
+                    notice = latest;
+                    if Instant::now() >= end {
+                        break;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => break,
                 Err(RecvTimeoutError::Disconnected) => return listener.join(),
             }
         }
@@ -153,9 +170,22 @@ pub fn watch<T>(
         if state & 1 != 0 || reader::sequence() == (state >> 32) as u32 {
             continue;
         }
+        let before = reader::sequence();
+        let owner = listener::clipboard_owner_pid();
         match reader::read(&formats, source) {
             Ok(Some(content)) => {
-                let capture = Capture { state, content };
+                let application = if reader::sequence() == before {
+                    owner
+                        .or_else(|| notice.foreground_if_current(before))
+                        .and_then(listener::process_path)
+                } else {
+                    None
+                };
+                let capture = Capture {
+                    state,
+                    content,
+                    application,
+                };
                 if !control.accepts(&capture) {
                     continue;
                 }

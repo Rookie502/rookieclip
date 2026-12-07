@@ -73,8 +73,20 @@ pub fn pair_host(
     code: &str,
     confirm: impl FnOnce(&str) -> Result<bool>,
 ) -> Result<Fingerprint> {
+    pair_host_until(listener, expected, identity, code, || false, confirm)
+}
+
+/// Hosts a pairing invitation that a desktop caller may withdraw.
+pub fn pair_host_until(
+    listener: TcpListener,
+    expected: Ipv4Addr,
+    identity: &Identity,
+    code: &str,
+    cancelled: impl Fn() -> bool,
+    confirm: impl FnOnce(&str) -> Result<bool>,
+) -> Result<Fingerprint> {
     let config = tls::server_config(identity, None)?;
-    let socket = accept_pairing(&listener, expected)?;
+    let socket = accept_pairing(&listener, expected, cancelled)?;
     let session = tls::server(socket, config)?;
     pair(session, true, code, confirm)
 }
@@ -93,10 +105,17 @@ pub fn pair_join(
     pair(session, false, code, confirm)
 }
 
-fn accept_pairing(listener: &TcpListener, expected: Ipv4Addr) -> Result<TcpStream> {
+fn accept_pairing(
+    listener: &TcpListener,
+    expected: Ipv4Addr,
+    cancelled: impl Fn() -> bool,
+) -> Result<TcpStream> {
     let deadline = Instant::now() + PAIR_TIMEOUT;
     listener.set_nonblocking(true)?;
     while Instant::now() < deadline {
+        if cancelled() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "pairing cancelled").into());
+        }
         match listener.accept() {
             Ok((socket, remote)) if remote.ip() == IpAddr::V4(expected) => {
                 socket.set_nonblocking(false)?;
@@ -203,6 +222,39 @@ pub struct ClipboardReceiver {
     files: Option<FileCache>,
 }
 
+#[derive(Clone, Copy)]
+pub struct TransferLimits {
+    pub image_bytes: usize,
+    pub file_bytes: u64,
+}
+
+impl Default for TransferLimits {
+    fn default() -> Self {
+        Self {
+            image_bytes: MAX_IMAGE_BYTES,
+            file_bytes: files::MAX_TRANSFER_BYTES,
+        }
+    }
+}
+
+impl From<&crate::config::Preferences> for TransferLimits {
+    fn from(preferences: &crate::config::Preferences) -> Self {
+        use crate::config::MIB;
+        Self {
+            image_bytes: if preferences.sync_images {
+                (u64::from(preferences.image_mib) * MIB) as usize
+            } else {
+                0
+            },
+            file_bytes: if preferences.sync_files {
+                u64::from(preferences.file_sync_mib) * MIB
+            } else {
+                0
+            },
+        }
+    }
+}
+
 impl ClipboardReceiver {
     pub fn new(identity: &Identity, pinned: Vec<Fingerprint>) -> Result<Self> {
         Ok(Self {
@@ -221,16 +273,28 @@ impl ClipboardReceiver {
         socket: TcpStream,
         accept: impl FnOnce(Fingerprint, ClipboardPayload) -> Result<()>,
     ) -> Result<()> {
+        self.receive_with_limits(socket, TransferLimits::default(), accept)
+    }
+
+    pub fn receive_with_limits(
+        &self,
+        socket: TcpStream,
+        limits: TransferLimits,
+        accept: impl FnOnce(Fingerprint, ClipboardPayload) -> Result<()>,
+    ) -> Result<()> {
         let mut session = tls::server(socket, Arc::clone(&self.config))?;
         let protocol = session.protocol()?;
         let peer = session.peer()?;
         if protocol == Protocol::Files {
+            if limits.file_bytes == 0 {
+                return Err(protocol_error("接收端已关闭文件同步"));
+            }
             let cache = self
                 .files
                 .as_ref()
                 .ok_or_else(|| protocol_error("file transfers are unavailable on this listener"))?;
             check_origin(&mut session, peer)?;
-            let files = cache.receive(&mut session)?;
+            let files = cache.receive(&mut session, limits.file_bytes)?;
             accept(peer, ClipboardPayload::Files(files.drop.clone()))?;
             files.retain();
             return acknowledge(&mut session);
@@ -239,7 +303,10 @@ impl ClipboardReceiver {
             Protocol::Text => MAX_TEXT_BYTES,
             Protocol::Image => {
                 session.set_deadline(IMAGE_IO_TIMEOUT);
-                MAX_IMAGE_BYTES
+                if limits.image_bytes == 0 {
+                    return Err(protocol_error("接收端已关闭图片同步"));
+                }
+                limits.image_bytes.min(MAX_IMAGE_BYTES)
             }
             Protocol::Pair => {
                 return Err(protocol_error(
@@ -278,8 +345,29 @@ pub fn send_clipboard(
     pinned: Fingerprint,
     payload: &ClipboardPayload,
 ) -> Result<()> {
+    send_clipboard_with_limits(
+        endpoint,
+        identity,
+        pinned,
+        payload,
+        TransferLimits::default(),
+    )
+}
+
+pub fn send_clipboard_with_limits(
+    endpoint: SocketAddr,
+    identity: &Identity,
+    pinned: Fingerprint,
+    payload: &ClipboardPayload,
+    limits: TransferLimits,
+) -> Result<()> {
     let file_plan = match payload {
-        ClipboardPayload::Files(files) => Some(files::OutgoingFiles::prepare(files)?),
+        ClipboardPayload::Files(_) if limits.file_bytes == 0 => {
+            return Err(protocol_error("本机已关闭文件同步"))
+        }
+        ClipboardPayload::Files(files) => {
+            Some(files::OutgoingFiles::prepare(files, limits.file_bytes)?)
+        }
         _ => None,
     };
     let (protocol, bytes) = match payload {
@@ -287,7 +375,12 @@ pub fn send_clipboard(
             validate_text(text)?;
             (Protocol::Text, text.as_bytes())
         }
-        ClipboardPayload::Image(image) => (Protocol::Image, image.png()),
+        ClipboardPayload::Image(image) => {
+            if image.png().len() > limits.image_bytes {
+                return Err(protocol_error("图片超过本机同步上限或图片同步已关闭"));
+            }
+            (Protocol::Image, image.png())
+        }
         ClipboardPayload::Files(_) => (Protocol::Files, &[][..]),
     };
     let socket = TcpStream::connect_timeout(&endpoint, IO_TIMEOUT)?;
@@ -488,6 +581,15 @@ mod tests {
         let worker_cache = cache.clone();
         let worker = thread::spawn(move || -> Result<FileDrop> {
             let receiver = ClipboardReceiver::new(&b, vec![a_pin])?.with_file_cache(worker_cache);
+            let restricted = TransferLimits {
+                file_bytes: 1024,
+                ..TransferLimits::default()
+            };
+            assert!(receiver
+                .receive_with_limits(listener.accept()?.0, restricted, |_, _| {
+                    panic!("oversized file drop reached the clipboard")
+                })
+                .is_err());
             assert!(receiver
                 .receive(listener.accept()?.0, |_, _| {
                     panic!("corrupt file drop reached the clipboard")
@@ -506,6 +608,13 @@ mod tests {
             Ok(received.unwrap())
         });
 
+        let source = ClipboardPayload::Files(source);
+        let restricted = TransferLimits {
+            file_bytes: 1024,
+            ..TransferLimits::default()
+        };
+        assert!(send_clipboard_with_limits(endpoint, &a, b_pin, &source, restricted).is_err());
+        assert!(send_clipboard(endpoint, &a, b_pin, &source).is_err());
         {
             let socket = TcpStream::connect_timeout(&endpoint, IO_TIMEOUT)?;
             let mut bad = tls::client(socket, &a, Some(b_pin), Protocol::Files)?;
@@ -521,7 +630,7 @@ mod tests {
             bad.write_all(b"bad")?;
             bad.flush()?;
         }
-        send_clipboard(endpoint, &a, b_pin, &ClipboardPayload::Files(source))?;
+        send_clipboard(endpoint, &a, b_pin, &source)?;
         let drop = worker.join().unwrap()?;
         assert!(cache.contains(&drop));
         assert!(drop.paths()[0].join("empty").is_dir());

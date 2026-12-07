@@ -1,4 +1,7 @@
+use std::path::Path;
 use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
 
 use crate::image_clip::MAX_IMAGE_BYTES;
 
@@ -7,6 +10,228 @@ use crate::image_clip::MAX_IMAGE_BYTES;
 /// The port is only reachable over Tailscale (or a user-pinned LAN address),
 /// never on the public internet.
 pub const DEFAULT_PORT: u16 = 47820;
+pub const MIB: u64 = 1024 * 1024;
+pub const MAX_FILE_MIB: u32 = 2048;
+pub const UI_SCALE_OPTIONS: [u32; 5] = [80, 90, 100, 110, 125];
+pub const DEFAULT_UI_SCALE: u32 = 90;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Appearance {
+    #[default]
+    Light,
+    Dark,
+}
+
+/// Preferences persisted on this device. Limits are validated before they reach
+/// the capture and transport workers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Preferences {
+    pub start_on_login: bool,
+    pub start_hidden: bool,
+    pub copy_latest_on_tray_open: bool,
+    pub quick_click_to_copy: bool,
+    pub always_on_top: bool,
+    pub hotkey: String,
+    pub appearance: Appearance,
+    pub accent_rgb: u32,
+    pub ui_scale_percent: u32,
+    pub quick_panel_size: Option<(i32, i32)>,
+    pub retention_days: u32,
+    pub history_entries: u32,
+    pub history_mib: u32,
+    pub save_images: bool,
+    pub image_mib: u32,
+    pub save_files: bool,
+    pub file_history_mib: u32,
+    pub sync_images: bool,
+    pub sync_files: bool,
+    pub file_sync_mib: u32,
+    pub hide_sensitive: bool,
+    pub keep_sensitive_local: bool,
+    pub ignore_password_managers: bool,
+    pub ignored_apps: Vec<String>,
+    pub ignore_duplicates: bool,
+    pub min_text_chars: u32,
+    pub private_mode: bool,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        let defaults = Settings::default();
+        Self {
+            start_on_login: false,
+            start_hidden: false,
+            copy_latest_on_tray_open: false,
+            quick_click_to_copy: false,
+            always_on_top: true,
+            hotkey: defaults.quick_panel_hotkey,
+            appearance: Appearance::Light,
+            accent_rgb: 0x0d6968,
+            ui_scale_percent: DEFAULT_UI_SCALE,
+            quick_panel_size: None,
+            retention_days: 30,
+            history_entries: defaults.max_history_entries,
+            history_mib: (defaults.max_history_bytes / MIB) as u32,
+            save_images: true,
+            image_mib: (MAX_IMAGE_BYTES as u64 / MIB) as u32,
+            save_files: true,
+            file_history_mib: MAX_FILE_MIB,
+            sync_images: true,
+            sync_files: true,
+            file_sync_mib: MAX_FILE_MIB,
+            hide_sensitive: false,
+            keep_sensitive_local: false,
+            ignore_password_managers: false,
+            ignored_apps: Vec::new(),
+            ignore_duplicates: false,
+            min_text_chars: 0,
+            private_mode: false,
+        }
+    }
+}
+
+impl Preferences {
+    pub fn validated(mut self) -> crate::Result<Self> {
+        if !(1..=3650).contains(&self.retention_days)
+            || !(1..=50_000).contains(&self.history_entries)
+            || !(1..=16_384).contains(&self.history_mib)
+            || !(1..=(MAX_IMAGE_BYTES as u64 / MIB) as u32).contains(&self.image_mib)
+            || !(1..=MAX_FILE_MIB).contains(&self.file_history_mib)
+            || !(1..=MAX_FILE_MIB).contains(&self.file_sync_mib)
+            || self.min_text_chars > 128
+            || self.accent_rgb > 0x00ff_ffff
+            || !UI_SCALE_OPTIONS.contains(&self.ui_scale_percent)
+        {
+            return Err(std::io::Error::other("设置值超出允许范围").into());
+        }
+        self.hotkey = self.hotkey.trim().to_owned();
+        if self.hotkey.is_empty()
+            || self.hotkey.len() > 40
+            || self.hotkey.chars().any(char::is_control)
+        {
+            return Err(std::io::Error::other("快捷键格式无效").into());
+        }
+        self.ignored_apps = self
+            .ignored_apps
+            .into_iter()
+            .map(|name| name.trim().to_lowercase())
+            .filter(|name| !name.is_empty())
+            .collect();
+        if self.ignored_apps.len() > 128
+            || self.ignored_apps.iter().any(|name| {
+                name.len() > 256
+                    || name.contains(['/', '\\', ':'])
+                    || name.chars().any(char::is_control)
+            })
+        {
+            return Err(std::io::Error::other("忽略列表使用进程文件名，例如 example.exe").into());
+        }
+        self.ignored_apps.sort_unstable();
+        self.ignored_apps.dedup();
+        Ok(self)
+    }
+
+    pub fn storage(&self) -> Settings {
+        Settings {
+            retention: Duration::from_secs(u64::from(self.retention_days) * 86_400),
+            max_history_entries: self.history_entries,
+            max_history_bytes: u64::from(self.history_mib) * MIB,
+            max_image_bytes: u64::from(self.image_mib) * MIB,
+            quick_panel_hotkey: self.hotkey.clone(),
+            ..Settings::default()
+        }
+    }
+
+    pub fn ignored_source(&self, path: Option<&Path>) -> bool {
+        let Some(name) = path.and_then(Path::file_name) else {
+            return false;
+        };
+        let name = name.to_string_lossy().to_lowercase();
+        let manager = matches!(
+            name.as_str(),
+            "1password.exe"
+                | "1password"
+                | "bitwarden.exe"
+                | "bitwarden"
+                | "keepass.exe"
+                | "keepassxc.exe"
+                | "proton pass.exe"
+                | "enpass.exe"
+        );
+        (self.ignore_password_managers && manager)
+            || self.ignored_apps.iter().any(|entry| entry == name.as_str())
+    }
+}
+
+/// Recognizes a limited set of common secrets and card-number patterns.
+pub fn looks_sensitive(text: &str) -> bool {
+    if text.contains("PRIVATE KEY-----") {
+        return true;
+    }
+    if text.split_whitespace().any(|token| {
+        [
+            "ghp_",
+            "gho_",
+            "github_pat_",
+            "sk-proj-",
+            "sk_live_",
+            "xoxb-",
+        ]
+        .iter()
+        .any(|prefix| {
+            token
+                .trim_start_matches(['"', '\'', '('])
+                .strip_prefix(prefix)
+                .is_some_and(|tail| tail.len() >= 12)
+        })
+    }) {
+        return true;
+    }
+    for line in text.lines() {
+        if let Some((label, value)) = line.split_once([':', '=']) {
+            if matches!(
+                label.trim().to_ascii_lowercase().as_str(),
+                "password"
+                    | "passwd"
+                    | "api_key"
+                    | "apikey"
+                    | "access_token"
+                    | "secret"
+                    | "密码"
+                    | "密钥"
+            ) && !value.trim().is_empty()
+            {
+                return true;
+            }
+        }
+    }
+    text.split(|c: char| !(c.is_ascii_digit() || c == ' ' || c == '-'))
+        .any(|part| {
+            let mut digits = [0u8; 19];
+            let mut len = 0;
+            for digit in part.bytes().filter(u8::is_ascii_digit) {
+                if len == digits.len() {
+                    return false;
+                }
+                digits[len] = digit - b'0';
+                len += 1;
+            }
+            (13..=19).contains(&len)
+                && digits[0] != 0
+                && digits[..len]
+                    .iter()
+                    .rev()
+                    .enumerate()
+                    .map(|(i, digit)| {
+                        let n = if i % 2 == 0 { *digit } else { *digit * 2 };
+                        u16::from(if n > 9 { n - 9 } else { n })
+                    })
+                    .sum::<u16>()
+                    % 10
+                    == 0
+        })
+}
 
 /// User-visible settings, with the defaults documented in `docs/architecture.md`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,5 +279,42 @@ mod tests {
         assert_eq!(settings.max_history_bytes, 512 * 1024 * 1024);
         assert_eq!(settings.retention.as_secs(), 30 * 24 * 60 * 60);
         assert_eq!(settings.max_image_bytes, 20 * 1024 * 1024);
+    }
+
+    #[test]
+    fn preferences_validate_limits_and_recognize_configured_privacy_rules() -> crate::Result<()> {
+        let existing: Preferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(existing.ui_scale_percent, 90);
+        assert_eq!(existing.quick_panel_size, None);
+        assert!(!existing.quick_click_to_copy);
+        let preferences = Preferences {
+            ignored_apps: vec![" Example.exe ".into(), "example.exe".into()],
+            ignore_password_managers: true,
+            history_entries: 37,
+            retention_days: 2,
+            ..Preferences::default()
+        }
+        .validated()?;
+        assert_eq!(preferences.ignored_apps, ["example.exe"]);
+        assert!(preferences.ignored_source(Some(Path::new("Example.exe"))));
+        assert!(preferences.ignored_source(Some(Path::new("Bitwarden.exe"))));
+        assert!(!preferences.ignored_source(Some(Path::new("notepad.exe"))));
+        assert_eq!(preferences.storage().max_history_entries, 37);
+        assert!(Preferences {
+            file_sync_mib: MAX_FILE_MIB + 1,
+            ..preferences
+        }
+        .validated()
+        .is_err());
+        assert!(looks_sensitive("password=fixture-value"));
+        assert!(looks_sensitive("test card 4111 1111 1111 1111"));
+        assert!(!looks_sensitive("版本 2026.12.07"));
+        assert!(Preferences {
+            ui_scale_percent: 0,
+            ..Preferences::default()
+        }
+        .validated()
+        .is_err());
+        Ok(())
     }
 }

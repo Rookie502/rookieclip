@@ -11,6 +11,8 @@ param(
     [string] $Scenario = 'mixed',
     [string] $Viewer,
     [switch] $Live,
+    [ValidateRange(0,65535)]
+    [int] $McpPort = 0,
     [switch] $Check
 )
 $ErrorActionPreference = 'Stop'
@@ -68,9 +70,11 @@ if ($Page -ne 'quick') {
             Field '主题' '设置应用的明暗' 2 '浅色' @('浅色','深色') ([int]($Theme -eq 'dark'))
         }
         'storage' {
+            $limitCount = if ($Scenario -eq 'unlimited') { '' } else { '200' }
+            $limitSpace = if ($Scenario -eq 'unlimited') { '' } else { '256' }
             Field '最大保留天数' '超期的未置顶记录会自动清理' 1 '30'
-            Field '最大保留条数' '范围 1–50000 条' 1 '200'
-            Field '历史空间上限（MiB）' '按内容占用清理' 1 '256'
+            Field '最大保留条数' '范围 1–50000 条' 1 $limitCount
+            Field '历史空间上限（MiB）' '按内容占用清理' 1 $limitSpace
             Field '保存图片' '将复制的图片加入历史' 0 'true'
             Field '保存文件路径' '将文件和文件夹加入历史' 0 'true'
         }
@@ -94,12 +98,31 @@ if ($Page -ne 'quick') {
         $data.capacity = '236 MiB · 无上限'
         $data.usage = 0
         $data.limited = $false
+        $data.count = '168 条 · 无上限'
+        $data['count-usage'] = 0
+    }
+    if ($Scenario -eq 'empty') {
+        $data.capacity = '0 MiB / 512 MiB'
+        $data.usage = 0
+        $data.count = '0 / 200 条'
+        $data['count-usage'] = 0
     }
 }
 $directory = New-Item -ItemType Directory -Force (Join-Path $repo "target/ui-previews/$Page/$Theme/$Size/$Scenario")
 $fixture = Join-Path $directory.FullName 'data.json'
 $data | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $fixture -Encoding utf8NoBOM
-if ($Live) {
+if ($McpPort) {
+    $previousPort = $env:SLINT_MCP_PORT
+    $previousBackend = $env:SLINT_BACKEND
+    try {
+        $env:SLINT_MCP_PORT = [string]$McpPort
+        $env:SLINT_BACKEND = 'winit-software'
+        & $Viewer @base --auto-reload --load-data $fixture $source
+    } finally {
+        $env:SLINT_MCP_PORT = $previousPort
+        $env:SLINT_BACKEND = $previousBackend
+    }
+} elseif ($Live) {
     & $Viewer @base --auto-reload --load-data $fixture $source
 } else {
     $image = Join-Path $directory.FullName 'preview.png'

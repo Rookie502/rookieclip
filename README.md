@@ -21,7 +21,7 @@ RookieClip 是 Windows 上的跨设备剪贴板工具。在一台电脑复制纯
 | Clipboard | 剪贴板格式 | 纯文本、图片和文件双向同步，HTML 保存在本机历史 |
 | File Transfer | 在 A 复制文件或文件夹，在 B 直接粘贴 | 文件剪贴板已接入 |
 | History | SQLite 持久化、FTS5 搜索、自动清理 | 文本、HTML 和图片已接入 |
-| Quick Panel | 全局热键唤出悬浮面板，方向键选、回车粘贴 | Windows 原生首版已接入 |
+| Quick Panel | 全局热键唤出悬浮面板，方向键选择，回车粘贴 | Slint 面板与 Win32 系统集成 |
 | Transport | Tailscale、端到端加密、固定局域网 IP 兜底 | Tailscale 与加密已接入 |
 
 ## 仓库结构
@@ -30,14 +30,14 @@ RookieClip 是 Windows 上的跨设备剪贴板工具。在一台电脑复制纯
 rookieclip/
 ├─ crates/
 │  ├─ core/       # 纯库：剪贴板、传输、存储、发现。不依赖任何 GUI
-│  └─ daemon/     # Windows 采集、同步、历史窗口和快捷面板
+│  └─ daemon/     # Windows 后台服务、Slint 桌面与 Win32 系统集成
 ├─ docs/
 │  ├─ architecture.md
 │  └─ adr/        # 架构决策记录
 └─ .github/workflows/
 ```
 
-`crates/core` **不允许**依赖 GUI 工具包。这条约束保证它未来可以原样搬进 Tauri 应用，或拆成独立守护进程（见 [ADR-0001](docs/adr/0001-architecture.md)）。
+`crates/core` 独立于 GUI。Windows 宿主把现有业务状态绑定到 `crates/daemon/ui` 的 Slint 组件，并保留 Win32 托盘、快捷键、焦点、自动粘贴和 DPI 处理。
 
 ## 运行 Windows x64 便携版
 
@@ -51,15 +51,22 @@ rookieclip/
 
 ## 构建
 
-需要 Rust stable 1.89 或更新版本，见 `rust-toolchain.toml`。
+需要 Rust stable 1.95 或更新版本。Windows x64 推荐 MSVC 工具链及 Windows SDK。
 
 ```powershell
-cargo build --workspace
-cargo test --workspace
-cargo run -p rookieclip-daemon
+cargo build --workspace --locked
+cargo test --workspace --locked
+cargo run -p rookieclip-daemon --locked -- --popup
 ```
 
 GitHub CI 运行格式检查、Windows Clippy 和测试，以及 Linux 核心库测试。检查通过后构建 Windows x64 Release，并生成便携 ZIP 及 SHA-256 校验文件。
+
+```powershell
+cargo build --workspace --release --locked --target x86_64-pc-windows-msvc
+./scripts/package-windows.ps1 -Executable target/x86_64-pc-windows-msvc/release/rookieclip-daemon.exe -OutputDirectory target/dist
+```
+
+Slint Viewer 可直接打开源码、热重载或输出实际渲染的 PNG。预览脚本、MCP 交互验证与 Windows 基准命令见 [Slint 开发说明](docs/slint-ui.md)。
 
 在已登录的 Windows 会话中启动 daemon，复制一段文本后可在另一个终端查看历史。停止并重新启动 daemon 后，同一条历史仍可查询。
 
@@ -136,3 +143,5 @@ cargo run -p rookieclip-daemon -- --ui
 ## 许可证
 
 [MIT](LICENSE)。本仓库不包含任何第三方专有代码；参考资料与边界见 [NOTES.md](NOTES.md)。
+
+桌面界面使用 Slint，按其桌面版免版税许可发行。「关于」显示 Slint 官方署名。发行包的 `THIRD-PARTY-NOTICES.txt` 包含依赖许可证。 [Slint 许可正文](https://github.com/slint-ui/slint/blob/v1.19.1/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md)

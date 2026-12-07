@@ -170,15 +170,17 @@ fn icon_bitmap(icon: HICON) -> Option<Bitmap> {
             let painted =
                 DrawIconEx(dc, 0, 0, icon, SIZE as i32, SIZE as i32, 0, None, DI_NORMAL).is_ok();
             let pixels = painted.then(|| {
-                let has_alpha = data.chunks_exact(4).any(|pixel| pixel[3] != 0);
-                for pixel in data.chunks_exact_mut(4) {
+                let pixels = data.as_chunks_mut::<4>().0;
+                let has_alpha = pixels.iter().any(|pixel| pixel[3] != 0);
+                for pixel in pixels {
                     pixel.swap(0, 2);
                     if has_alpha {
                         let alpha = u16::from(pixel[3]);
-                        if alpha != 0 {
-                            for channel in &mut pixel[..3] {
-                                *channel = (u16::from(*channel) * 255 / alpha).min(255) as u8;
-                            }
+                        for channel in &mut pixel[..3] {
+                            *channel = (u16::from(*channel) * 255)
+                                .checked_div(alpha)
+                                .unwrap_or_default()
+                                .min(255) as u8;
                         }
                     } else if pixel[..3] != [0, 0, 0] {
                         pixel[3] = 255;

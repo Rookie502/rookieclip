@@ -32,15 +32,17 @@ try {
         Copy-Item -LiteralPath $notes -Destination (Join-Path $stage 'RELEASE-NOTES.md')
     }
     $notices = & {
-        'Lucide Static 0.468.0 — clipboard-check and settings icons'
+        'Lucide Static 0.468.0 — clipboard-check icon'
         Get-Content -LiteralPath (Join-Path $repo 'crates/daemon/resources/vendor/lucide/LICENSE') -Raw
-        'Microsoft Fluent UI — v9 neutral color tokens'
-        Get-Content -LiteralPath (Join-Path $repo 'crates/daemon/resources/vendor/fluent/LICENSE') -Raw
         foreach ($package in ($packages | Where-Object source | Sort-Object name, version)) {
             "$($package.name) $($package.version) — $($package.license)"
             $directory = Split-Path -Parent $package.manifest_path
             $documents = @(Get-ChildItem -LiteralPath $directory -File |
                 Where-Object Name -Match '^(LICENSES?|LICENCE|COPYING|NOTICE)(?:[-_.].*)?$')
+            $licenseDirectory = Join-Path $directory 'LICENSES'
+            if (Test-Path -LiteralPath $licenseDirectory -PathType Container) {
+                $documents += Get-ChildItem -LiteralPath $licenseDirectory -File
+            }
             if ($package.license_file) {
                 $declared = [IO.Path]::GetFullPath($package.license_file, $directory)
                 if ($declared.StartsWith($directory + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {

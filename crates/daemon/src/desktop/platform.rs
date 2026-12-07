@@ -130,7 +130,7 @@ unsafe extern "system" fn quick_proc(
                     (-1, 1) => HTBOTTOMLEFT,
                     (0, 1) => HTBOTTOM,
                     (1, 1) => HTBOTTOMRIGHT,
-                    _ => HTCLIENT as u32,
+                    _ => HTCLIENT,
                 };
                 return LRESULT(hit as isize);
             }

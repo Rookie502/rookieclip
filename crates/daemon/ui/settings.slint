@@ -179,7 +179,10 @@ export component PreferencesBody inherits Rectangle {
                         ActionButton { label: "项目主页"; activated => { PreferencesUi.action("project"); } }
                         Rectangle { horizontal-stretch: 1; }
                     }
-                    AboutSlint { horizontal-stretch: 0; }
+                    HorizontalLayout {
+                        AboutSlint { width: 180px; height: 110px; }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
                 }
             }
         }

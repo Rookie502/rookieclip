@@ -728,13 +728,6 @@ impl Desktop {
 
     fn open_quick(&mut self, open: QuickOpen) {
         let toggle = open == QuickOpen::Toggle;
-        #[cfg(target_os = "macos")]
-        if toggle && self.panes[QUICK].view.visible() {
-            self.quick_requested = None;
-            self.restoring = None;
-            self.dismiss();
-            return;
-        }
         if self.selecting.is_some() || self.restoring.is_some() {
             if !toggle {
                 self.quick_requested = Some(open);

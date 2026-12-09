@@ -38,6 +38,7 @@ type CaptureBytes = extern "C" fn(*mut c_void, u32, Bytes);
 
 unsafe extern "C" {
     fn rc_pasteboard_sequence() -> u32;
+    fn rc_pasteboard_has_external_files(source: Bytes) -> bool;
     fn rc_pasteboard_read(
         source: Bytes,
         max_text: usize,
@@ -62,6 +63,10 @@ unsafe extern "C" {
 
 pub fn sequence() -> u32 {
     unsafe { rc_pasteboard_sequence() }
+}
+
+pub(super) fn permits_remote_write(source: &[u8; 32], eligible_copy: bool) -> bool {
+    eligible_copy || !unsafe { rc_pasteboard_has_external_files(source.as_slice().into()) }
 }
 
 pub fn watch<T>(
@@ -97,6 +102,7 @@ pub fn watch<T>(
         };
         let capture = Capture {
             state,
+            sequence: current,
             content,
             application,
         };

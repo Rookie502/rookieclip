@@ -70,6 +70,14 @@ uint32_t rc_pasteboard_sequence(void) {
     }
 }
 
+bool rc_pasteboard_has_external_files(Bytes source) {
+    @autoreleasepool {
+        NSPasteboard *board = NSPasteboard.generalPasteboard;
+        return [board.types containsObject:NSPasteboardTypeFileURL] &&
+               ![[board dataForType:sourceType] isEqualToData:dataFromBytes(source)];
+    }
+}
+
 void rc_pasteboard_read(Bytes ownSource, size_t maxText, size_t maxImage,
                        uint32_t maxDimension, uint64_t maxPixels, size_t maxFiles,
                        CaptureBytes capture, void *context) {

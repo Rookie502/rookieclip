@@ -9,6 +9,13 @@ pub const MAX_ROOTS: usize = 128;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileDrop(Vec<PathBuf>);
 
+#[derive(Default)]
+pub struct RootFileSizes {
+    pub largest: u64,
+    pub total: u64,
+    pub has_directories: bool,
+}
+
 impl FileDrop {
     pub fn new(paths: Vec<PathBuf>) -> Option<Self> {
         if paths.is_empty() || paths.len() > MAX_ROOTS || paths.iter().any(|path| !local_path(path))
@@ -20,6 +27,21 @@ impl FileDrop {
 
     pub fn paths(&self) -> &[PathBuf] {
         &self.0
+    }
+
+    /// Reads the selected paths' attributes without opening files or listing folders.
+    pub fn root_file_sizes(&self) -> std::io::Result<RootFileSizes> {
+        let mut sizes = RootFileSizes::default();
+        for path in self.paths() {
+            let metadata = std::fs::metadata(path)?;
+            if metadata.is_file() {
+                sizes.largest = sizes.largest.max(metadata.len());
+                sizes.total = sizes.total.saturating_add(metadata.len());
+            } else {
+                sizes.has_directories |= metadata.is_dir();
+            }
+        }
+        Ok(sizes)
     }
 
     /// Identity of the published clipboard path list, used by the source marker.

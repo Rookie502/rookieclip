@@ -373,6 +373,18 @@ fn capture_session(
                     last_local_hash = None;
                     continue;
                 }
+                let (save, send_files) = if let Some(files) = &content.files {
+                    let Some(admission) = local_file_admission(&pref, files) else {
+                        last_local_hash = None;
+                        continue;
+                    };
+                    if admission.replaceable {
+                        control.allow_replace_file_copy(&capture);
+                    }
+                    (admission.save, admission.send)
+                } else {
+                    (permits_history(&pref, content), true)
+                };
                 let hash = content.hash();
                 if pref.ignore_duplicates && last_local_hash == Some(hash) {
                     continue;
@@ -382,7 +394,7 @@ fn capture_session(
                 let origin = capture
                     .application
                     .map_or(ClipOrigin::Unknown, ClipOrigin::App);
-                if permits_history(&pref, content) {
+                if save {
                     match history.insert_content_from(content, origin) {
                         Ok(()) => tracing::info!("saved clipboard entry"),
                         Err(err) => tracing::warn!(error = %err, "could not save clipboard entry"),
@@ -390,7 +402,7 @@ fn capture_session(
                 }
                 let may_send = (!pref.keep_sensitive_local || !looks_sensitive(&content.text))
                     && (content.image.is_none() || pref.sync_images)
-                    && (content.files.is_none() || pref.sync_files);
+                    && send_files;
                 if let Some(session) = network.as_ref().filter(|_| may_send) {
                     if let Some((hash, payload)) = sync_payload(capture.content) {
                         recent_remote
@@ -468,6 +480,41 @@ fn capture_session(
 }
 
 #[cfg(any(windows, target_os = "macos"))]
+struct LocalFileAdmission {
+    save: bool,
+    send: bool,
+    replaceable: bool,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn local_file_admission(
+    pref: &Preferences,
+    files: &rookieclip_core::file_drop::FileDrop,
+) -> Option<LocalFileAdmission> {
+    use rookieclip_core::config::MIB;
+
+    if !pref.save_files && !pref.sync_files {
+        return None;
+    }
+    let sizes = files.root_file_sizes().ok()?;
+    let history_limit = u64::from(pref.file_history_mib) * MIB;
+    let sync_limit = u64::from(pref.file_sync_mib) * MIB;
+    if (pref.save_files && sizes.largest > history_limit)
+        || (pref.sync_files && sizes.largest > sync_limit)
+    {
+        return None;
+    }
+    let send = pref.sync_files && sizes.total <= sync_limit;
+    (pref.save_files || send).then_some(LocalFileAdmission {
+        save: pref.save_files,
+        send,
+        // Folder contents are checked by the transfer worker. Until then
+        // keep those selections in the system clipboard.
+        replaceable: !sizes.has_directories && (!pref.sync_files || send),
+    })
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 fn permits_history(
     pref: &rookieclip_core::config::Preferences,
     content: &rookieclip_core::model::ClipboardContent,
@@ -478,11 +525,9 @@ fn permits_history(
     }
     if let Some(files) = &content.files {
         return pref.save_files
-            && files.paths().iter().all(|path| {
-                std::fs::metadata(path).is_ok_and(|meta| {
-                    !meta.is_file() || meta.len() <= u64::from(pref.file_history_mib) * MIB
-                })
-            });
+            && files
+                .root_file_sizes()
+                .is_ok_and(|sizes| sizes.largest <= u64::from(pref.file_history_mib) * MIB);
     }
     true
 }
@@ -526,6 +571,42 @@ mod tests {
         let (hash, payload) = sync_payload(capture).expect("rich copy has transportable text");
         assert_eq!(hash, text_hash(text));
         assert!(matches!(payload, ClipboardPayload::Text(value) if value == text));
+    }
+
+    #[test]
+    fn oversized_file_roots_bypass_capture_and_batch_limit_disables_sending() -> std::io::Result<()>
+    {
+        use rookieclip_core::config::MIB;
+        use rookieclip_core::file_drop::FileDrop;
+        use std::fs;
+
+        let root =
+            std::env::temp_dir().join(format!("rookieclip-file-limits-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let result = (|| -> std::io::Result<()> {
+            let file = |name: &str, size: u64| -> std::io::Result<PathBuf> {
+                let path = root.join(name);
+                fs::File::create(&path)?.set_len(size)?;
+                Ok(path)
+            };
+            let prefs = Preferences {
+                file_history_mib: 1,
+                file_sync_mib: 1,
+                ..Preferences::default()
+            };
+            let exact = FileDrop::new(vec![file("at-limit.bin", MIB)?]).unwrap();
+            let admission = local_file_admission(&prefs, &exact).unwrap();
+            assert!(admission.save && admission.send && admission.replaceable);
+            let oversized = FileDrop::new(vec![file("over-limit.bin", MIB + 1)?]).unwrap();
+            assert!(local_file_admission(&prefs, &oversized).is_none());
+            let batch =
+                FileDrop::new(vec![exact.paths()[0].clone(), file("extra.bin", 1)?]).unwrap();
+            let admission = local_file_admission(&prefs, &batch).unwrap();
+            assert!(admission.save && !admission.send && !admission.replaceable);
+            Ok(())
+        })();
+        fs::remove_dir_all(root)?;
+        result
     }
 }
 

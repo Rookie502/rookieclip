@@ -78,14 +78,13 @@ def write_checksum(path):
     return checksum
 
 
-def create_app(volume, executable, launcher, version, identifier, documents, notices_text):
+def create_app(volume, executable, version, identifier, documents, notices_text):
     app = volume / f"{APP_NAME}.app"
     contents = app / "Contents"
     binaries = contents / "MacOS"
     binaries.mkdir(parents=True)
     daemon = binaries / PACKAGE
     shutil.copy2(executable, daemon)
-    shutil.copy2(launcher, binaries / APP_NAME)
     resources = contents / "Resources"
     resources.mkdir()
     for filename, source in documents.items():
@@ -111,7 +110,7 @@ def create_app(volume, executable, launcher, version, identifier, documents, not
         plistlib.dump({
             "CFBundleName": APP_NAME,
             "CFBundleDisplayName": APP_NAME,
-            "CFBundleExecutable": APP_NAME,
+            "CFBundleExecutable": PACKAGE,
             "CFBundleIdentifier": identifier,
             "CFBundleIconFile": f"{APP_NAME}.icns",
             "CFBundleInfoDictionaryVersion": "6.0",
@@ -131,7 +130,6 @@ def main():
     parser.add_argument("--executable", type=Path, help="override the Cargo release binary path")
     parser.add_argument("--output-directory", type=Path, help="defaults to Cargo's dist directory")
     parser.add_argument("--installer", action="store_true", help="also build a drag-to-Applications DMG")
-    parser.add_argument("--launcher", type=Path, help="override the Finder launcher binary path")
     parser.add_argument("--bundle-id", default=DEFAULT_BUNDLE_ID)
     args = parser.parse_args()
     target = args.target
@@ -157,15 +155,6 @@ def main():
         parser.error(f"{executable} is not a {architecture} Mach-O executable")
     if run(str(executable), "--version") != f"{PACKAGE} {version}":
         parser.error(f"executable version does not match Cargo metadata ({version})")
-    launcher = (args.launcher or executable.with_name(APP_NAME)).resolve()
-    if args.installer:
-        if not launcher.is_file() or not launcher.stat().st_mode & 0o111:
-            parser.error(f"missing or non-executable app launcher: {launcher}")
-        if run("lipo", "-archs", str(launcher)) != architecture:
-            parser.error(f"{launcher} is not a {architecture} Mach-O executable")
-        if run(str(launcher), "--version") != f"{APP_NAME} {version}":
-            parser.error(f"launcher version does not match Cargo metadata ({version})")
-
     name = f"rookieclip-v{version}-macos-{architecture}"
     documents = {name: REPO / name for name in ("LICENSE", "README.md")}
     notes = REPO / "docs" / "releases" / f"v{version}.md"
@@ -185,7 +174,7 @@ def main():
         if args.installer:
             volume = staging / "volume"
             volume.mkdir()
-            create_app(volume, executable, launcher, version, args.bundle_id, documents, notices_text)
+            create_app(volume, executable, version, args.bundle_id, documents, notices_text)
             disk_image = staging / f"{name}.dmg"
             run("hdiutil", "create", "-srcfolder", str(volume), "-volname", APP_NAME,
                 "-format", "UDZO", str(disk_image))

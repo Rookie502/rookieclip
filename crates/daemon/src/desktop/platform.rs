@@ -1,29 +1,102 @@
 //! Windows integration for the Slint windows and the background tray receiver.
 
+use rookieclip_core::config::Preferences;
 use std::io;
 use std::mem::size_of;
+use windows::core::{w, PCWSTR};
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use windows::Win32::System::Console::{GetConsoleProcessList, GetConsoleWindow};
+use windows::Win32::System::Registry::{
+    RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
+};
+use windows::Win32::UI::HiDpi::{
+    GetDpiForMonitor, GetDpiForWindow, SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
+};
 use windows::Win32::UI::Input::Ime::{
     ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, GCS_COMPSTR,
 };
-use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows::Win32::UI::Shell::{
+    DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, ShellExecuteW,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub(super) const QUICK_SIZE: u32 = WM_APP + 31;
 pub(super) const QUICK_WHEEL: u32 = WM_APP + 32;
 
-pub(super) fn hwnd(window: &slint::Window) -> io::Result<HWND> {
+pub(super) type WindowHandle = HWND;
+pub(super) const PLATFORM_NAME: &str = "Windows";
+pub(super) const HOTKEY_EXAMPLE: &str = "例如 Alt+Shift+V";
+pub(super) const IGNORED_APPS_EXAMPLE: &str = "填写进程文件名，以逗号分隔，例如 example.exe";
+pub(super) const QUICK_HINT: &str = "↑ ↓ 选择   Enter 粘贴   Ctrl+Enter 复制";
+pub(super) const MANUAL_PASTE: &str = "已复制，请在原窗口手动 Ctrl+V";
+
+pub(super) fn prepare() {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let mut attached = [0; 2];
+        if GetConsoleProcessList(&mut attached) == 1 {
+            let console = GetConsoleWindow();
+            if !console.0.is_null() {
+                let _ = ShowWindow(console, SW_HIDE);
+            }
+        }
+    }
+}
+
+pub(super) fn handle(window: &slint::Window) -> io::Result<WindowHandle> {
     let handle = window.window_handle();
     match handle.window_handle().map_err(io::Error::other)?.as_raw() {
         RawWindowHandle::Win32(handle) => Ok(HWND(handle.hwnd.get() as *mut _)),
         _ => Err(io::Error::other("RookieClip requires a Win32 window")),
     }
+}
+
+pub(super) fn visible(window: WindowHandle) -> bool {
+    unsafe { IsWindowVisible(window) }.as_bool()
+}
+
+pub(super) fn is_active(window: WindowHandle) -> bool {
+    unsafe { GetForegroundWindow() == window }
+}
+
+pub(super) fn show_inactive(window: WindowHandle) {
+    let _ = unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+}
+
+pub(super) fn display_hotkey(text: &str) -> String {
+    text.to_owned()
+}
+
+pub(super) use display_hotkey as editable_hotkey;
+
+pub(super) fn startup_supported() -> bool {
+    true
+}
+
+pub(super) fn startup_needs_approval() -> bool {
+    false
+}
+
+pub(super) fn open_path(window: &slint::Window, target: &str) -> bool {
+    let path = wide(target);
+    let result = unsafe {
+        ShellExecuteW(
+            handle(window).ok(),
+            w!("open"),
+            PCWSTR(path.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    result.0 as isize > 32
 }
 
 pub(super) fn wide(text: &str) -> Vec<u16> {
@@ -195,8 +268,9 @@ pub(super) fn quick_size(hwnd: HWND) -> Option<(i32, i32)> {
     Some((logical(rect.right), logical(rect.bottom)))
 }
 
-pub(super) fn composing(hwnd: HWND) -> bool {
+pub(super) fn composing() -> bool {
     unsafe {
+        let hwnd = GetForegroundWindow();
         let context = ImmGetContext(hwnd);
         if context.0.is_null() {
             return false;
@@ -205,4 +279,35 @@ pub(super) fn composing(hwnd: HWND) -> bool {
         let _ = ImmReleaseContext(hwnd, context);
         size > 0
     }
+}
+pub(super) fn set_startup(prefs: &Preferences) -> rookieclip_core::Result<()> {
+    let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+    let name = w!("RookieClip");
+    if prefs.start_on_login {
+        let exe = std::env::current_exe()?;
+        let mode = if prefs.start_hidden {
+            "--panel"
+        } else {
+            "--ui"
+        };
+        let bytes = wide(&format!("\"{}\" {mode}", exe.display()));
+        let size = (bytes.len() * size_of::<u16>()) as u32;
+        unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                key,
+                name,
+                REG_SZ.0,
+                Some(bytes.as_ptr().cast()),
+                size,
+            )
+        }
+        .ok()?;
+    } else {
+        let status = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key, name) };
+        if status != ERROR_FILE_NOT_FOUND {
+            status.ok()?;
+        }
+    }
+    Ok(())
 }

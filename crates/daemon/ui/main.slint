@@ -10,7 +10,7 @@ export { Theme, HistoryUi, ClipRow, PreferencesUi, SettingRow, SyncUi, DeviceRow
 export component ManagerWindow inherits Window {
     title: "RookieClip";
     icon: @image-url("../resources/rookieclip.png");
-    default-font-family: "Microsoft YaHei UI";
+    default-font-family: Theme.macos ? "PingFang SC" : "Microsoft YaHei UI";
     default-font-size: Theme.body;
     background: Theme.canvas;
     preferred-width: 820px;
@@ -116,7 +116,7 @@ export component ManagerWindow inherits Window {
 export component QuickWindow inherits Window {
     title: "RookieClip 快捷面板";
     icon: @image-url("../resources/rookieclip.png");
-    default-font-family: "Microsoft YaHei UI";
+    default-font-family: Theme.macos ? "PingFang SC" : "Microsoft YaHei UI";
     default-font-size: Theme.body;
     background: Theme.canvas;
     preferred-width: 408px;

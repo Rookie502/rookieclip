@@ -1,4 +1,4 @@
-//! Clipboard capture, history commands, and the Windows desktop entry point.
+//! Clipboard capture, history commands, and the Slint desktop entry point.
 
 use std::env;
 use std::io::{self, Write};
@@ -9,7 +9,7 @@ use rookieclip_core::config::Settings;
 use rookieclip_core::discovery::tailscale;
 use rookieclip_core::storage::History;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod desktop;
 #[cfg(any(windows, target_os = "macos"))]
 mod sync;
@@ -66,9 +66,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let command = args.next();
     let option = command.as_ref().and_then(|arg| arg.to_str());
     match (option, args.next(), args.next()) {
+        #[cfg(target_os = "macos")]
+        (None, None, None) if command.is_none() && launched_as_app() => {
+            let path = history_path()?;
+            let launch = if History::preferences(&path)?.start_hidden {
+                desktop::Launch::Hidden
+            } else {
+                desktop::Launch::Quick
+            };
+            desktop::run(path, false, launch)?;
+        }
         (None, None, None) if command.is_none() => capture(false)?,
         (Some("--sync"), None, None) => capture(true)?,
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         (Some("--ui" | "--panel" | "--popup"), mode, None)
             if mode.is_none() || mode.as_deref() == Some(std::ffi::OsStr::new("--sync")) =>
         {
@@ -109,8 +119,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         (Some("--help" | "-h"), None, None) => {
             println!("Usage: rookieclip-daemon [--history | --entries | --search <keyword> | --diagnose | --version]");
             println!("Tailscale: --devices, --pair-host <IPv4>, --pair-join <IPv4>, --sync");
-            #[cfg(windows)]
-            println!("Windows desktop: --popup [--sync] opens the quick panel, --ui [--sync] opens history, --panel [--sync] starts in the tray.");
+            #[cfg(any(windows, target_os = "macos"))]
+            println!("Desktop: --popup [--sync] opens the quick panel, --ui [--sync] opens history, --panel [--sync] starts in the tray or menu bar.");
             println!(
                 "While capturing, enter pause, resume, or writeback <id> in the daemon terminal."
             );
@@ -118,6 +128,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err(io::Error::other("invalid arguments; see --help").into()),
     }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn launched_as_app() -> bool {
+    env::current_exe()
+        .ok()
+        .and_then(|executable| {
+            executable
+                .parent()
+                .filter(|directory| directory.ends_with("Contents/MacOS"))
+                .and_then(std::path::Path::parent)
+                .map(|contents| contents.join("Info.plist").is_file())
+        })
+        .unwrap_or(false)
 }
 
 fn history_path() -> io::Result<PathBuf> {

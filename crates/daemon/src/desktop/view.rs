@@ -8,8 +8,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rookieclip_core::config::{Appearance, Preferences};
 use rookieclip_core::storage::{ClipOrigin, HistoryEntry};
 use slint::{Color, ComponentHandle, Model, ModelNotify, ModelTracker};
-use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, ShowWindow, SW_SHOWNOACTIVATE};
 
 use super::assets::{Cache, Cached, Key};
 use super::{platform, ClipRow, HistoryUi, ManagerWindow, QuickWindow, Theme};
@@ -99,8 +97,8 @@ impl View {
         }
     }
 
-    pub fn hwnd(&self) -> HWND {
-        platform::hwnd(self.window()).unwrap_or_default()
+    pub fn handle(&self) -> platform::WindowHandle {
+        platform::handle(self.window()).unwrap_or_default()
     }
 
     pub fn show(&self, active: bool) {
@@ -109,13 +107,13 @@ impl View {
             return;
         }
         if active {
-            platform::activate(self.hwnd());
+            platform::activate(self.handle());
             match &self.surface {
                 Surface::Manager(window) => window.invoke_focus_search(),
                 Surface::Quick(window) => window.invoke_focus_search(),
             };
         } else {
-            let _ = unsafe { ShowWindow(self.hwnd(), SW_SHOWNOACTIVATE) };
+            platform::show_inactive(self.handle());
         }
     }
 
@@ -126,7 +124,7 @@ impl View {
     }
 
     pub fn visible(&self) -> bool {
-        unsafe { IsWindowVisible(self.hwnd()) }.as_bool()
+        platform::visible(self.handle())
     }
 
     pub fn visible_history(&self) -> bool {
@@ -142,6 +140,7 @@ impl View {
             Surface::Manager(window) => window.global(),
             Surface::Quick(window) => window.global(),
         };
+        theme.set_macos(cfg!(target_os = "macos"));
         theme.set_dark(pref.appearance == Appearance::Dark);
         theme.set_scale(pref.ui_scale_percent as f32 / 100.0);
         theme.set_accent(Color::from_rgb_u8(
@@ -236,6 +235,7 @@ impl View {
             .set_offset(-(row as f32 * self.row_height()).min(maximum));
     }
 
+    #[cfg(windows)]
     pub fn scroll_rows(&self, rows: isize, count: usize) {
         self.set_offset(self.top().saturating_add_signed(rows).min(count));
     }

@@ -48,43 +48,7 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn main() -> std::process::ExitCode {
-    use std::io;
-    use std::process::{Command, ExitCode};
-
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "--version")
-    {
-        println!("RookieClip {}", env!("CARGO_PKG_VERSION"));
-        return ExitCode::SUCCESS;
-    }
-    let launched = (|| -> io::Result<()> {
-        let current = std::env::current_exe()?;
-        let directory = current
-            .parent()
-            .ok_or_else(|| io::Error::other("could not find the application bundle"))?;
-        let status = Command::new("/usr/bin/open")
-            .args(["-b", "com.apple.Terminal"])
-            .arg(directory.join("rookieclip-daemon"))
-            .status()?;
-        if !status.success() {
-            return Err(io::Error::other(format!(
-                "Terminal could not open RookieClip ({status})"
-            )));
-        }
-        Ok(())
-    })();
-    if let Err(error) = launched {
-        eprintln!("RookieClip: {error}");
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    }
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(windows))]
 fn main() {
-    eprintln!("RookieClip's launcher requires Windows or macOS.");
+    eprintln!("Use rookieclip-daemon to launch RookieClip on this platform.");
 }

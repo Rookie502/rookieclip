@@ -92,11 +92,13 @@ pub fn watch<T>(
         if sequence() != current || !control.is_current(state) {
             continue;
         }
-        let Some(content) = content else { continue };
+        let Some((content, application)) = content else {
+            continue;
+        };
         let capture = Capture {
             state,
             content,
-            application: None,
+            application,
         };
         if let Err(error) = output.try_send(event(capture)) {
             match error {
@@ -115,9 +117,10 @@ struct PasteboardData {
     html: Vec<u8>,
     png: Vec<u8>,
     paths: Vec<PathBuf>,
+    application: Option<PathBuf>,
 }
 
-fn read(source: &[u8; 32]) -> Option<ClipboardContent> {
+fn read(source: &[u8; 32]) -> Option<(ClipboardContent, Option<PathBuf>)> {
     extern "C" fn collect(context: *mut c_void, kind: u32, bytes: Bytes) {
         if bytes.len == 0 {
             return;
@@ -132,6 +135,7 @@ fn read(source: &[u8; 32]) -> Option<ClipboardContent> {
             3 => context
                 .paths
                 .push(OsString::from_vec(bytes.to_vec()).into()),
+            4 => context.application = Some(OsString::from_vec(bytes.to_vec()).into()),
             _ => {}
         }
     }
@@ -149,11 +153,11 @@ fn read(source: &[u8; 32]) -> Option<ClipboardContent> {
         );
     }
     if let Some(files) = FileDrop::new(captured.paths) {
-        return Some(ClipboardContent::file_drop(files));
+        return Some((ClipboardContent::file_drop(files), captured.application));
     }
     if !captured.png.is_empty() {
         match ClipboardImage::from_png(captured.png) {
-            Ok(image) => return Some(ClipboardContent::picture(image)),
+            Ok(image) => return Some((ClipboardContent::picture(image), captured.application)),
             Err(error) => tracing::debug!(%error, "ignored invalid clipboard image"),
         }
     }
@@ -161,7 +165,7 @@ fn read(source: &[u8; 32]) -> Option<ClipboardContent> {
     content.html = String::from_utf8(captured.html)
         .ok()
         .filter(|html| !html.is_empty());
-    (!content.text.is_empty() || content.html.is_some()).then_some(content)
+    (!content.text.is_empty() || content.html.is_some()).then_some((content, captured.application))
 }
 
 pub(super) fn write(

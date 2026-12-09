@@ -1,14 +1,22 @@
-//! Desktop host using the Slint event loop and a hidden Win32 message receiver.
+//! Shared Slint desktop host.
 
 mod assets;
+#[cfg(windows)]
 mod brand;
+#[cfg_attr(target_os = "macos", path = "desktop/macos/focus.rs")]
 mod focus;
 mod instance;
+#[cfg(target_os = "macos")]
+#[path = "desktop/macos/native.rs"]
+mod macos;
+#[cfg_attr(target_os = "macos", path = "desktop/macos/platform.rs")]
 mod platform;
 mod prefs;
 mod settings;
 mod view;
+#[cfg(windows)]
 mod wheel;
+#[cfg_attr(target_os = "macos", path = "desktop/macos/workspace.rs")]
 mod workspace;
 
 use std::cell::RefCell;
@@ -22,36 +30,25 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rookieclip_core::clipboard;
-use rookieclip_core::config::Preferences;
-use rookieclip_core::storage::{ClipOrigin, History, HistoryAction, HistoryEntry};
-use slint::{CloseRequestResponse, ComponentHandle, SharedString, Timer, TimerMode};
-use windows::Win32::Foundation::{HINSTANCE, HWND};
-use windows::Win32::System::Console::{GetConsoleProcessList, GetConsoleWindow};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::{
-    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-};
-use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::*;
-
 use self::assets::{Cache, Key, Visual};
 use self::focus::Target;
 use self::instance::Instance;
 use self::view::View;
 use crate::SharedPreferences;
+use rookieclip_core::clipboard;
+use rookieclip_core::config::Preferences;
+use rookieclip_core::storage::{ClipOrigin, History, HistoryAction, HistoryEntry};
+use slint::{CloseRequestResponse, ComponentHandle, SharedString, Timer, TimerMode};
 
 slint::include_modules!();
 
 pub(super) use self::instance::Launch;
 const HISTORY: usize = 0;
 const QUICK: usize = 1;
-const HOTKEY_ID: i32 = 1;
 const PREVIEW_LIMIT: u32 = 50;
 const REFRESH: Duration = Duration::from_secs(1);
 const SEARCH_DELAY: Duration = Duration::from_millis(120);
 const RESTORE_INTERVAL: Duration = Duration::from_millis(50);
-const MANUAL: &str = "已复制，请在原窗口手动 Ctrl+V";
 const QUICK_DEFAULT: (i32, i32) = (408, 552);
 
 pub(super) fn run(
@@ -62,23 +59,15 @@ pub(super) fn run(
     let Some(instance_guard) = Instance::acquire(&path, launch)? else {
         return Ok(());
     };
-    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    let mut attached = [0; 2];
-    if unsafe { GetConsoleProcessList(&mut attached) } == 1 {
-        let console = unsafe { GetConsoleWindow() };
-        if !console.0.is_null() {
-            let _ = unsafe { ShowWindow(console, SW_HIDE) };
-        }
-    }
+    platform::prepare();
     let initial = History::preferences(&path)?;
     let shared = Arc::new(RwLock::new(initial.clone()));
     let override_hotkey = std::env::var("ROOKIECLIP_HOTKEY").ok();
     let mut hotkey = override_hotkey
         .clone()
         .unwrap_or_else(|| initial.hotkey.clone());
-    let (modifiers, key) = parse_hotkey(&hotkey)?;
-    let shell = workspace::Shell::new(HINSTANCE(unsafe { GetModuleHandleW(None)? }.0))?;
-    let window = shell.hwnd;
+    let parsed = parse_hotkey(&hotkey)?;
+    let mut shell = workspace::Shell::new()?;
     let manager = ManagerWindow::new()?;
     let quick = QuickWindow::new()?;
     let visuals = Rc::new(RefCell::new(Cache::new()));
@@ -90,24 +79,18 @@ pub(super) fn run(
     for pane in &panes {
         pane.view.appearance(&initial);
     }
-    let mut hotkey_error =
-        unsafe { RegisterHotKey(Some(window), HOTKEY_ID, modifiers | MOD_NOREPEAT, key) }.err();
-    if hotkey_error.is_some() && override_hotkey.is_none() && hotkey == "Alt+V" {
+    let mut hotkey_ready = shell.register_hotkey(parsed);
+    if !hotkey_ready && override_hotkey.is_none() && parsed == parse_hotkey("Alt+V")? {
         let fallback = "Alt+Shift+V";
-        let (modifiers, key) = parse_hotkey(fallback)?;
-        if unsafe { RegisterHotKey(Some(window), HOTKEY_ID, modifiers | MOD_NOREPEAT, key) }.is_ok()
-        {
+        if shell.register_hotkey(parse_hotkey(fallback)?) {
             hotkey = fallback.into();
-            hotkey_error = None;
+            hotkey_ready = true;
         }
     }
-    if hotkey_error.is_some() {
+    if !hotkey_ready {
         tracing::warn!(%hotkey, "global hotkey unavailable; set ROOKIECLIP_HOTKEY to choose another");
     }
-    let registration = Registration {
-        hwnd: window,
-        hotkey: hotkey_error.is_none(),
-    };
+    tracing::info!(menu = shell.has_tray(), %hotkey, hotkey_ready, "desktop initialized");
     let (jobs, work) = mpsc::sync_channel(4);
     let (updates, events) = mpsc::sync_channel(12);
     let (image_jobs, image_work) = mpsc::sync_channel(24);
@@ -181,20 +164,21 @@ pub(super) fn run(
         actions,
         manager,
         panes,
-        registration,
         shell,
         settings,
         preferences,
         instance_guard,
         last_instance_check: Instant::now(),
+        #[cfg(windows)]
         quick_wheel: wheel::QuickWheel::default(),
-        quick_frame: HWND::default(),
+        #[cfg(windows)]
+        quick_frame: platform::WindowHandle::default(),
         quick_size: initial.quick_panel_size.unwrap_or(QUICK_DEFAULT),
         quick_requested: None,
         shared,
         applied: initial,
         override_hotkey: override_hotkey.is_some(),
-        registered_hotkey: hotkey_error.is_none().then(|| hotkey.clone()),
+        registered_hotkey: hotkey_ready.then(|| hotkey.clone()),
         jobs,
         events,
         image_jobs,
@@ -209,14 +193,16 @@ pub(super) fn run(
         restoring: None,
         pending_delete: None,
         serial: 0,
-        hotkey_ready: hotkey_error.is_none(),
-        hotkey_note: if hotkey_error.is_some() {
-            format!("{hotkey} 已被占用")
+        hotkey_ready,
+        hotkey_note: if hotkey_ready {
+            platform::display_hotkey(&hotkey)
         } else {
-            hotkey
+            format!("{} 已被占用", platform::display_hotkey(&hotkey))
         },
     };
+    #[cfg(windows)]
     let pending_update = crate::updates::start();
+    #[cfg(windows)]
     if pending_update.is_some() && ui.applied.start_on_login {
         if let Err(error) = prefs::set_startup(&ui.applied) {
             tracing::warn!(%error, "could not move the startup entry to the installed copy");
@@ -234,21 +220,9 @@ pub(super) fn run(
         ui.tick()
     });
     slint::run_event_loop_until_quit()?;
+    #[cfg(windows)]
     crate::updates::apply_on_exit(pending_update);
     Ok(())
-}
-
-struct Registration {
-    hwnd: HWND,
-    hotkey: bool,
-}
-
-impl Drop for Registration {
-    fn drop(&mut self) {
-        if self.hotkey {
-            let _ = unsafe { UnregisterHotKey(Some(self.hwnd), HOTKEY_ID) };
-        }
-    }
 }
 
 enum UiAction {
@@ -267,11 +241,23 @@ enum UiAction {
     Sync(SharedString),
 }
 
-fn parse_hotkey(text: &str) -> io::Result<(HOT_KEY_MODIFIERS, u32)> {
-    let invalid =
-        || io::Error::other("set ROOKIECLIP_HOTKEY to modifiers and a key, e.g. Alt+Shift+V");
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Hotkey {
+    modifiers: u32,
+    key: u32,
+}
+
+impl Hotkey {
+    const ALT: u32 = 1;
+    const CONTROL: u32 = 2;
+    const SHIFT: u32 = 4;
+    const SUPER: u32 = 8;
+}
+
+fn parse_hotkey(text: &str) -> io::Result<Hotkey> {
+    let invalid = || io::Error::other("请使用修饰键加字母、数字或 F1–F11");
     let mut parts = text.split('+').map(str::trim).peekable();
-    let mut modifiers = HOT_KEY_MODIFIERS(0);
+    let mut modifiers = 0;
     while let Some(part) = parts.next() {
         let part = part.to_ascii_uppercase();
         if parts.peek().is_none() {
@@ -286,18 +272,18 @@ fn parse_hotkey(text: &str) -> io::Result<(HOT_KEY_MODIFIERS, u32)> {
                     0x6f + function
                 }
             };
-            return (modifiers.0 != 0)
-                .then_some((modifiers, key))
+            return (modifiers != 0)
+                .then_some(Hotkey { modifiers, key })
                 .ok_or_else(invalid);
         }
         let modifier = match part.as_str() {
-            "ALT" => MOD_ALT,
-            "CTRL" | "CONTROL" => MOD_CONTROL,
-            "SHIFT" => MOD_SHIFT,
-            "WIN" => MOD_WIN,
+            "ALT" | "OPTION" | "⌥" => Hotkey::ALT,
+            "CTRL" | "CONTROL" | "⌃" => Hotkey::CONTROL,
+            "SHIFT" | "⇧" => Hotkey::SHIFT,
+            "WIN" | "CMD" | "COMMAND" | "⌘" => Hotkey::SUPER,
             _ => return Err(invalid()),
         };
-        if modifiers.0 & modifier.0 != 0 {
+        if modifiers & modifier != 0 {
             return Err(invalid());
         }
         modifiers |= modifier;
@@ -493,8 +479,7 @@ impl Pane {
         let tx = actions.clone();
 
         ui.on_shortcut(move |key, control| {
-            !platform::composing(unsafe { GetForegroundWindow() })
-                && tx.send(UiAction::Shortcut(pane, key, control)).is_ok()
+            !platform::composing() && tx.send(UiAction::Shortcut(pane, key, control)).is_ok()
         });
     }
 
@@ -559,14 +544,15 @@ struct Desktop {
     actions: Receiver<UiAction>,
     manager: ManagerWindow,
     panes: [Pane; 2],
-    registration: Registration,
     shell: workspace::Shell,
     settings: settings::Page,
     preferences: prefs::Page,
     instance_guard: Instance,
     last_instance_check: Instant,
+    #[cfg(windows)]
     quick_wheel: wheel::QuickWheel,
-    quick_frame: HWND,
+    #[cfg(windows)]
+    quick_frame: platform::WindowHandle,
     quick_requested: Option<QuickOpen>,
     quick_size: (i32, i32),
     shared: SharedPreferences,
@@ -596,41 +582,54 @@ impl Desktop {
     fn platform_event(&mut self, event: workspace::Event) {
         match event {
             workspace::Event::Hotkey => self.open_quick(QuickOpen::Toggle),
+            #[cfg(windows)]
             workspace::Event::Recreate => self.shell.recreate_tray(),
             workspace::Event::QuickSize => {
-                if let Some(size) = platform::quick_size(self.panes[QUICK].view.hwnd()) {
+                if let Some(size) = platform::quick_size(self.panes[QUICK].view.handle()) {
                     if size.0 > 0 && size.1 > 0 && size != self.quick_size {
                         self.quick_size = size;
                         self.preferences.remember_quick_size(size);
                     }
                 }
             }
+            #[cfg(windows)]
             workspace::Event::QuickWheel(delta) => {
                 let pane = &self.panes[QUICK];
                 let rows = self.quick_wheel.scroll_rows(delta);
                 pane.view.scroll_rows(rows, pane.rows.len());
             }
+            #[cfg(windows)]
             workspace::Event::Tray(value) => match self.shell.tray_event(value) {
                 Some(workspace::TrayEvent::Open) => self.toggle_tray_panel(),
                 Some(workspace::TrayEvent::Menu) => {
                     let startup = self.shared.read().unwrap().start_on_login;
-                    match self
+                    if let Some(command) = self
                         .shell
                         .tray_menu(startup, self.preferences.startup_available())
                     {
-                        Some(workspace::TrayCommand::Settings) => self.open_settings(2),
-                        Some(workspace::TrayCommand::Startup) => {
-                            self.preferences.set_startup_from_tray(!startup)
-                        }
-                        Some(workspace::TrayCommand::Exit) => {
-                            let _ = slint::quit_event_loop();
-                        }
-                        None => {}
+                        self.tray_command(command);
                     }
                 }
                 None => {}
             },
+            #[cfg(target_os = "macos")]
+            workspace::Event::TrayOpen => self.toggle_tray_panel(),
+            #[cfg(target_os = "macos")]
+            workspace::Event::Command(command) => self.tray_command(command),
             workspace::Event::Exit => {
+                let _ = slint::quit_event_loop();
+            }
+        }
+    }
+
+    fn tray_command(&mut self, command: workspace::TrayCommand) {
+        match command {
+            workspace::TrayCommand::Settings => self.open_settings(2),
+            workspace::TrayCommand::Startup => {
+                let enabled = self.shared.read().unwrap().start_on_login;
+                self.preferences.set_startup_from_tray(!enabled);
+            }
+            workspace::TrayCommand::Exit => {
                 let _ = slint::quit_event_loop();
             }
         }
@@ -680,7 +679,7 @@ impl Desktop {
         let target = Target::foreground();
         let view = &self.panes[HISTORY].view;
         view.show(true);
-        focus::activate_panel(view.hwnd(), target);
+        focus::activate_panel(view.handle(), target);
     }
 
     fn open_section(&mut self, section: usize) {
@@ -700,7 +699,7 @@ impl Desktop {
     }
 
     fn toggle_tray_panel(&mut self) {
-        if unsafe { IsWindowVisible(self.panes[QUICK].view.hwnd()) }.as_bool() {
+        if self.panes[QUICK].view.visible() {
             self.quick_requested = None;
             self.restoring = None;
             self.dismiss();
@@ -724,9 +723,9 @@ impl Desktop {
         }
         self.quick_requested = None;
         let current = Target::foreground();
-        let quick = self.panes[QUICK].view.hwnd();
-        if unsafe { IsWindowVisible(quick) }.as_bool() {
-            if toggle && current.is_some_and(|target| target.hwnd == quick) {
+        let quick = self.panes[QUICK].view.handle();
+        if self.panes[QUICK].view.visible() {
+            if toggle && current.is_some_and(|target| target.is_window(quick)) {
                 self.dismiss();
             } else {
                 let view = &self.panes[QUICK].view;
@@ -737,8 +736,9 @@ impl Desktop {
         }
         let clipboard_sequence = (open == QuickOpen::CopyLatest).then(clipboard::sequence);
         self.target = current.filter(|target| {
-            target.hwnd != self.panes[HISTORY].view.hwnd() && target.hwnd != self.shell.hwnd
+            !target.is_window(self.panes[HISTORY].view.handle()) && !self.shell.owns_target(*target)
         });
+        #[cfg(windows)]
         self.quick_wheel.reset();
         let pane = &mut self.panes[QUICK];
         pane.generation = pane.generation.wrapping_add(1);
@@ -749,15 +749,24 @@ impl Desktop {
         pane.view.ui().set_keyword("".into());
         pane.render(copy_previews(&self.recent, QUICK, pane.filter));
         pane.view.latest();
-        pane.view.status("↑ ↓ 选择   Enter 粘贴   Ctrl+Enter 复制");
+        pane.view.status(platform::QUICK_HINT);
+        #[cfg(windows)]
         platform::position_quick(pane.view.window(), self.quick_size);
         pane.view.show(true);
-        let hwnd = pane.view.hwnd();
+        let hwnd = pane.view.handle();
+        #[cfg(windows)]
         if hwnd != self.quick_frame {
-            match platform::configure_quick(hwnd, self.shell.hwnd) {
+            match self.shell.configure_quick(hwnd) {
                 Ok(()) => self.quick_frame = hwnd,
                 Err(error) => tracing::warn!(%error, "could not configure quick panel resize"),
             }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if let Err(error) = self.shell.configure_quick(hwnd) {
+                tracing::warn!(%error, "could not configure quick panel resize");
+            }
+            platform::position_quick(pane.view.window(), self.quick_size);
         }
         focus::activate_panel(hwnd, current);
         if let Some(clipboard_sequence) = clipboard_sequence {
@@ -786,6 +795,7 @@ impl Desktop {
     fn command(&mut self, index: usize, name: &str) {
         match name {
             "latest" => {
+                #[cfg(windows)]
                 if index == QUICK {
                     self.quick_wheel.reset();
                 }
@@ -802,7 +812,7 @@ impl Desktop {
             "topmost" => {
                 let view = &self.panes[HISTORY].view;
                 let enabled = !view.ui().get_pinned();
-                if platform::topmost(view.hwnd(), enabled) {
+                if platform::topmost(view.handle(), enabled) {
                     view.ui().set_pinned(enabled);
                 }
             }
@@ -846,6 +856,7 @@ impl Desktop {
     }
 
     fn category(&mut self, index: usize, filter: usize) {
+        #[cfg(windows)]
         if index == QUICK {
             self.quick_wheel.reset();
         }
@@ -870,6 +881,7 @@ impl Desktop {
         if pane.keyword == keyword {
             return;
         }
+        #[cfg(windows)]
         if index == QUICK {
             self.quick_wheel.reset();
         }
@@ -966,6 +978,11 @@ impl Desktop {
         while let Ok(event) = self.events.try_recv() {
             self.event(event);
         }
+        #[cfg(target_os = "macos")]
+        self.shell.update_startup_menu(
+            self.shared.read().unwrap().start_on_login,
+            self.preferences.startup_available(),
+        );
         let now = Instant::now();
         if self.selecting.is_none()
             && self.restoring.is_none()
@@ -1045,35 +1062,30 @@ impl Desktop {
             view.ui().set_pinned(current.always_on_top);
         }
         if !self.override_hotkey && self.applied.hotkey != current.hotkey {
-            if self.registration.hotkey {
-                let _ = unsafe { UnregisterHotKey(Some(self.shell.hwnd), HOTKEY_ID) };
-                self.registration.hotkey = false;
-            }
-            let register = |text: &str| {
-                parse_hotkey(text).is_ok_and(|(modifiers, key)| {
-                    unsafe {
-                        RegisterHotKey(
-                            Some(self.shell.hwnd),
-                            HOTKEY_ID,
-                            modifiers | MOD_NOREPEAT,
-                            key,
-                        )
-                    }
-                    .is_ok()
-                })
+            self.shell.clear_hotkey();
+            let desired = platform::display_hotkey(&current.hotkey);
+            let register = |shell: &mut workspace::Shell, text: &str| {
+                parse_hotkey(text).is_ok_and(|key| shell.register_hotkey(key))
             };
-            if register(&current.hotkey) {
+            self.hotkey_ready = if register(&mut self.shell, &current.hotkey) {
                 self.registered_hotkey = Some(current.hotkey.clone());
-                self.registration.hotkey = true;
-                self.hotkey_note = current.hotkey.clone();
-            } else if let Some(old) = self.registered_hotkey.as_ref().filter(|old| register(old)) {
-                self.registration.hotkey = true;
-                self.hotkey_note = format!("{} 被占用 · 仍使用 {old}", current.hotkey);
+                self.hotkey_note = desired;
+                true
+            } else if let Some(old) = self
+                .registered_hotkey
+                .as_ref()
+                .filter(|old| register(&mut self.shell, old))
+            {
+                self.hotkey_note = format!(
+                    "{desired} 被占用 · 仍使用 {}",
+                    platform::display_hotkey(old)
+                );
+                true
             } else {
                 self.registered_hotkey = None;
-                self.hotkey_note = format!("{} 已被占用", current.hotkey);
-            }
-            self.hotkey_ready = self.registration.hotkey;
+                self.hotkey_note = format!("{desired} 已被占用");
+                false
+            };
         }
         self.applied = current;
     }
@@ -1193,7 +1205,7 @@ impl Desktop {
                 "没有匹配的条目"
             }
         } else if index == QUICK {
-            "↑ ↓ 选择   Enter 粘贴   Ctrl+Enter 复制"
+            platform::QUICK_HINT
         } else {
             "Enter 复制选中项"
         };
@@ -1253,8 +1265,8 @@ impl Desktop {
     }
 
     fn close_panel(&mut self, clipboard_sequence: Option<u32>) {
-        let quick = self.panes[QUICK].view.hwnd();
-        let was_active = unsafe { GetForegroundWindow() } == quick;
+        let quick = self.panes[QUICK].view.handle();
+        let was_active = platform::is_active(quick);
         let target = self.target.take().filter(|_| was_active);
         // Hand off activation while the panel still owns it. Hiding first can
         // hand the foreground lock to an unrelated window in the Z order.
@@ -1296,7 +1308,7 @@ impl Desktop {
             self.restoring = None;
             if automatic_paste {
                 if focus::paste(target) {
-                    tracing::info!("restored original focus and submitted Ctrl+V");
+                    tracing::info!("restored original focus and submitted paste");
                 } else {
                     self.manual_paste();
                 }
@@ -1309,12 +1321,11 @@ impl Desktop {
                 self.manual_paste();
             }
         } else if !pending.target.ready() && now >= pending.next {
-            let foreground = unsafe { GetForegroundWindow() };
-            if !foreground.0.is_null()
-                && foreground != self.panes[QUICK].view.hwnd()
-                && foreground != pending.target.hwnd
-                && foreground != self.panes[HISTORY].view.hwnd()
-            {
+            if focus::different_foreground(
+                pending.target,
+                self.panes[QUICK].view.handle(),
+                self.panes[HISTORY].view.handle(),
+            ) {
                 self.restoring = None;
                 if automatic_paste {
                     self.manual_paste();
@@ -1330,7 +1341,7 @@ impl Desktop {
     fn manual_paste(&self) {
         tracing::info!("clipboard written; automatic paste could not be confirmed");
         let panel = &self.panes[QUICK].view;
-        panel.status(MANUAL);
+        panel.status(platform::MANUAL_PASTE);
         panel.show(false);
     }
 }
@@ -1377,10 +1388,19 @@ mod tests {
 
     #[test]
     fn global_hotkey_accepts_the_default_and_a_temporary_alternative() -> io::Result<()> {
-        assert_eq!(parse_hotkey("Alt+V")?, (MOD_ALT, u32::from(b'V')));
+        assert_eq!(
+            parse_hotkey("Alt+V")?,
+            Hotkey {
+                modifiers: Hotkey::ALT,
+                key: u32::from(b'V')
+            }
+        );
         assert_eq!(
             parse_hotkey("Alt+Shift+V")?,
-            (MOD_ALT | MOD_SHIFT, u32::from(b'V'))
+            Hotkey {
+                modifiers: Hotkey::ALT | Hotkey::SHIFT,
+                key: u32::from(b'V')
+            }
         );
         assert!(parse_hotkey("V").is_err());
         assert!(parse_hotkey("Alt+Alt+V").is_err());

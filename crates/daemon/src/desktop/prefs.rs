@@ -7,21 +7,13 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::{platform, ManagerWindow, PreferencesUi, SettingRow};
+use crate::SharedPreferences;
 use rookieclip_core::config::{
     Appearance as ColorMode, Preferences, DEFAULT_UI_SCALE, MIB, UI_SCALE_OPTIONS,
 };
 use rookieclip_core::storage::{History, HistoryAction, Usage};
 use slint::{ComponentHandle, Model, SharedString, VecModel};
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
-use windows::Win32::System::Registry::{
-    RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
-};
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SW_SHOWNORMAL};
-
-use super::{platform, ManagerWindow, PreferencesUi, SettingRow};
-use crate::SharedPreferences;
 
 const GENERAL: usize = 2;
 const STORAGE: usize = 3;
@@ -78,20 +70,20 @@ const SPECS: &[Spec] = &[
         Login,
         GENERAL,
         "登录时启动",
-        "随 Windows 登录启动 RookieClip",
+        "登录后自动启动 RookieClip",
         Input::Check,
     ),
     Spec(
         Hidden,
         GENERAL,
-        "登录启动时仅显示托盘",
-        "双击托盘图标打开历史",
+        "登录启动时仅显示通知区域图标",
+        "点击菜单栏或托盘图标打开历史",
         Input::Check,
     ),
     Spec(
         CopyLatest,
         GENERAL,
-        "从托盘打开时复制最新记录",
+        "从菜单栏或托盘打开时复制最新记录",
         "将最新历史复制到本机剪贴板",
         Input::Check,
     ),
@@ -120,7 +112,7 @@ const SPECS: &[Spec] = &[
         Hotkey,
         GENERAL,
         "快捷面板热键",
-        "例如 Alt+Shift+V",
+        platform::HOTKEY_EXAMPLE,
         Input::Text,
     ),
     Spec(
@@ -232,7 +224,7 @@ const SPECS: &[Spec] = &[
         Apps,
         PRIVACY,
         "忽略应用",
-        "填写进程文件名，以逗号分隔，例如 example.exe",
+        platform::IGNORED_APPS_EXAMPLE,
         Input::Apps,
     ),
     Spec(
@@ -309,6 +301,7 @@ impl Page {
         let form = ui.global::<PreferencesUi>();
         form.set_fields(rows.clone().into());
         form.set_version(env!("CARGO_PKG_VERSION").into());
+        form.set_platform_name(platform::PLATFORM_NAME.into());
         if let Some(folder) = path.parent() {
             form.set_data_path(folder.to_string_lossy().as_ref().into());
         }
@@ -411,7 +404,7 @@ impl Page {
     }
 
     pub fn startup_available(&self) -> bool {
-        !self.pending
+        !self.pending && platform::startup_supported()
     }
 
     pub fn set_startup_from_tray(&mut self, enabled: bool) {
@@ -427,18 +420,7 @@ impl Page {
     }
 
     fn open_path(&self, target: &str) {
-        let path = platform::wide(target);
-        let result = unsafe {
-            ShellExecuteW(
-                platform::hwnd(self.ui.window()).ok(),
-                w!("open"),
-                PCWSTR(path.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                SW_SHOWNORMAL,
-            )
-        };
-        if result.0 as isize <= 32 {
+        if !platform::open_path(self.ui.window(), target) {
             self.form().set_status("无法打开目标".into());
         }
     }
@@ -452,7 +434,11 @@ impl Page {
                         self.populate(&pref);
                         changed = true;
                         self.stats_at = None;
-                        "已保存".into()
+                        if pref.start_on_login && platform::startup_needs_approval() {
+                            "请在系统设置的登录项中允许 RookieClip".into()
+                        } else {
+                            "已保存".into()
+                        }
                     }
                     Err(error) => error,
                 },
@@ -465,7 +451,9 @@ impl Page {
                             self.rows.set_row_data(index, row);
                         }
                         changed = true;
-                        if enabled {
+                        if enabled && platform::startup_needs_approval() {
+                            "请在系统设置的登录项中允许 RookieClip"
+                        } else if enabled {
                             "已开启开机自启动"
                         } else {
                             "已关闭开机自启动"
@@ -489,8 +477,7 @@ impl Page {
             self.form().set_status(status.into());
         }
         if self.section == STORAGE
-            && platform::hwnd(self.ui.window())
-                .is_ok_and(|hwnd| unsafe { IsWindowVisible(hwnd) }.as_bool())
+            && platform::handle(self.ui.window()).is_ok_and(platform::visible)
             && self
                 .stats_at
                 .is_none_or(|t| t.elapsed() > Duration::from_secs(4))
@@ -566,7 +553,7 @@ impl Page {
             HistoryFileSize => p.file_history_mib.to_string(),
             FileTransfer => p.file_sync_mib.to_string(),
             Short => p.min_text_chars.to_string(),
-            Hotkey => p.hotkey.clone(),
+            Hotkey => platform::editable_hotkey(&p.hotkey),
             Apps => p.ignored_apps.join(", "),
             UiScale => format!("{}%", p.ui_scale_percent),
             Appearance => if p.appearance == ColorMode::Dark {
@@ -650,7 +637,7 @@ impl Page {
                 Short => p.min_text_chars = number()?,
                 Hotkey => {
                     super::parse_hotkey(value)
-                        .map_err(|_| io::Error::other("快捷键格式无效，例如 Alt+Shift+V"))?;
+                        .map_err(|_| io::Error::other(platform::HOTKEY_EXAMPLE))?;
                     p.hotkey = value.into();
                 }
                 Apps => {
@@ -766,34 +753,4 @@ fn save_preferences(
     Ok(())
 }
 
-pub(super) fn set_startup(prefs: &Preferences) -> rookieclip_core::Result<()> {
-    let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-    let name = w!("RookieClip");
-    if prefs.start_on_login {
-        let exe = std::env::current_exe()?;
-        let mode = if prefs.start_hidden {
-            "--panel"
-        } else {
-            "--ui"
-        };
-        let bytes = platform::wide(&format!("\"{}\" {mode}", exe.display()));
-        let size = (bytes.len() * size_of::<u16>()) as u32;
-        unsafe {
-            RegSetKeyValueW(
-                HKEY_CURRENT_USER,
-                key,
-                name,
-                REG_SZ.0,
-                Some(bytes.as_ptr().cast()),
-                size,
-            )
-        }
-        .ok()?;
-    } else {
-        let status = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key, name) };
-        if status != ERROR_FILE_NOT_FOUND {
-            status.ok()?;
-        }
-    }
-    Ok(())
-}
+pub(super) use platform::set_startup;

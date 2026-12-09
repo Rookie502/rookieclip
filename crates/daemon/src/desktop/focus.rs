@@ -23,6 +23,10 @@ pub(super) struct Target {
 }
 
 impl Target {
+    pub(super) fn is_window(self, window: HWND) -> bool {
+        self.hwnd == window
+    }
+
     pub(super) fn foreground() -> Option<Self> {
         let hwnd = unsafe { GetForegroundWindow() };
         if hwnd.0.is_null() {
@@ -87,6 +91,14 @@ impl Target {
             }
         }
     }
+}
+
+pub(super) fn different_foreground(target: Target, quick: HWND, history: HWND) -> bool {
+    let foreground = unsafe { GetForegroundWindow() };
+    !foreground.0.is_null()
+        && foreground != quick
+        && foreground != target.hwnd
+        && foreground != history
 }
 
 pub(super) fn activate_panel(hwnd: HWND, target: Option<Target>) {

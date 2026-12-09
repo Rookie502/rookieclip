@@ -51,19 +51,17 @@ rookieclip/
 
 ## 安装和运行 macOS 版
 
-打开支持拖拽安装的 `.dmg`，将 `RookieClip.app` 拖到映像里的「Applications（应用程序）」快捷方式，再从「应用程序」打开 RookieClip。程序会在终端启动剪贴板采集。Apple 芯片选择 `arm64`，Intel 芯片选择 `x86_64`。 [GitHub Releases](https://github.com/Rookie502/rookieclip/releases)
+打开 `.dmg`，将 `RookieClip.app` 拖到映像里的「Applications（应用程序）」快捷方式，再从「应用程序」打开 RookieClip。Apple 芯片选择 `arm64`，Intel 芯片选择 `x86_64`。 [GitHub Releases](https://github.com/Rookie502/rookieclip/releases)
 
-使用便携 ZIP 时，在解压后的目录运行以下命令。
+打开后可从菜单栏图标进入快捷面板和设置。默认按 `⌥ Option+V` 唤出面板，冲突时尝试 `⌥ Option+⇧ Shift+V`。用方向键选择后按 `Enter` 粘回原应用，或按 `⌘+Enter` 只复制。第一次使用自动粘贴时，macOS 会请求辅助功能权限。选择手动粘贴时可直接按 `⌘+V`。
 
-```sh
-./rookieclip-daemon
-```
+历史主窗口与 Windows 版使用相同的历史、同步和设置界面。登录启动使用 macOS 的登录项，需 macOS 13 或更新版本。使用便携 ZIP 时，在解压目录运行 `./rookieclip-daemon --ui` 打开主窗口，或使用 `--popup` 打开快捷面板和 `--panel` 从菜单栏启动。
 
 macOS 预发行版未使用 Developer ID 签名，也未经 Apple 公证。请从官方 Release 下载并核对 `.dmg` 的 SHA-256。如果首次从「应用程序」打开 RookieClip 时，macOS 提示无法验证开发者，打开「系统设置 → 隐私与安全性」，在「安全性」区域找到 RookieClip，点「仍要打开」，再确认。 [Apple 支持](https://support.apple.com/zh-cn/102445)
 
-macOS 通过终端提供采集、历史查询、写回和 Tailscale 同步。使用拖拽版时，在另一个终端进入 `/Applications/RookieClip.app/Contents/MacOS`，再运行 `./rookieclip-daemon --history` 或下文的配对和同步命令。历史默认位于 `~/Library/Application Support/RookieClip/history.sqlite3`，TLS 私钥存放在登录钥匙串。
+命令行仍可用于查询和同步。使用拖拽版时，在终端进入 `/Applications/RookieClip.app/Contents/MacOS`，再运行 `./rookieclip-daemon --history` 或下文的配对和同步命令。历史默认位于 `~/Library/Application Support/RookieClip/history.sqlite3`，TLS 私钥存放在登录钥匙串。Mac 的来源识别会参考剪贴板的来源信息或采集时的前台应用。
 
-较早发布的 v0.1.0-beta.2 采用映像内的 `RookieClip.pkg` 安装程序。 [beta.2 发行说明](https://github.com/Rookie502/rookieclip/releases/tag/v0.1.0-beta.2)
+已发布的 beta.3 打开后在终端运行。菜单栏和共享桌面界面适用于本节描述的后续构建。 [beta.3 发行说明](https://github.com/Rookie502/rookieclip/releases/tag/v0.1.0-beta.3)
 
 ## 构建
 
@@ -92,7 +90,7 @@ cargo build --locked --release --target "$target" -p rookieclip-daemon
 python3 scripts/package-macos.py --target "$target" --installer
 ```
 
-脚本从 Cargo 读取版本和构建目录，默认把包放在该目录的 `dist` 下。可用 `--executable`、`--launcher` 和 `--output-directory` 指定采集程序、Finder 启动程序和输出目录。
+脚本从 Cargo 读取版本和构建目录，默认把包放在该目录的 `dist` 下。可用 `--executable`、`--output-directory` 和 `--bundle-id` 指定程序、输出目录和应用标识。
 
 Slint Viewer 可直接打开源码、热重载或输出实际渲染的 PNG。预览脚本、MCP 交互验证与 Windows 基准命令见 [Slint 开发说明](docs/slint-ui.md)。
 

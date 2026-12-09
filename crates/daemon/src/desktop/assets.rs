@@ -1,22 +1,30 @@
 use std::collections::{HashMap, VecDeque};
+#[cfg(windows)]
 use std::ffi::c_void;
+#[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 
 use rookieclip_core::storage::History;
 use slint::{Image, SharedPixelBuffer};
+#[cfg(windows)]
 use windows::core::PCWSTR;
+#[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
 };
+#[cfg(windows)]
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
+#[cfg(windows)]
 use windows::Win32::UI::Shell::ExtractIconExW;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, DrawIconEx, DI_NORMAL, HICON};
 
+#[cfg(windows)]
 use super::platform;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -122,6 +130,7 @@ pub(super) fn worker(path: &Path, jobs: Receiver<Key>, results: Sender<(Key, Vis
     }
 }
 
+#[cfg(windows)]
 fn application(path: &Path) -> App {
     let filename: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     let name = version_name(&filename).unwrap_or_else(|| {
@@ -141,6 +150,7 @@ fn application(path: &Path) -> App {
     App { name, icon: bitmap }
 }
 
+#[cfg(windows)]
 fn icon_bitmap(icon: HICON) -> Option<Bitmap> {
     const SIZE: u32 = 24;
     unsafe {
@@ -201,6 +211,7 @@ fn icon_bitmap(icon: HICON) -> Option<Bitmap> {
     }
 }
 
+#[cfg(windows)]
 fn version_name(filename: &[u16]) -> Option<String> {
     let filename = PCWSTR(filename.as_ptr());
     let len = unsafe { GetFileVersionInfoSizeW(filename, None) };
@@ -265,4 +276,27 @@ fn version_name(filename: &[u16]) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(target_os = "macos")]
+fn application(path: &Path) -> App {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+    const SIZE: usize = 24;
+    let name = path.file_stem().map_or_else(
+        || "来源未知".into(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let icon = CString::new(path.as_os_str().as_bytes())
+        .ok()
+        .and_then(|path| {
+            let mut pixels = vec![0; SIZE * SIZE * 4];
+            unsafe { super::macos::rc_desktop_app_icon(path.as_ptr(), pixels.as_mut_ptr(), SIZE) }
+                .then_some(Bitmap {
+                    width: SIZE as u32,
+                    height: SIZE as u32,
+                    pixels,
+                })
+        });
+    App { name, icon }
 }

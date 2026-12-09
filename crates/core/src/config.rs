@@ -164,19 +164,27 @@ impl Preferences {
             return false;
         };
         let name = name.to_string_lossy().to_lowercase();
+        let app_name = name.strip_suffix(".app").unwrap_or(&name);
         let manager = matches!(
-            name.as_str(),
+            app_name,
             "1password.exe"
                 | "1password"
                 | "bitwarden.exe"
                 | "bitwarden"
                 | "keepass.exe"
+                | "keepass"
                 | "keepassxc.exe"
+                | "keepassxc"
                 | "proton pass.exe"
+                | "proton pass"
                 | "enpass.exe"
+                | "enpass"
         );
         (self.ignore_password_managers && manager)
-            || self.ignored_apps.iter().any(|entry| entry == name.as_str())
+            || self
+                .ignored_apps
+                .iter()
+                .any(|entry| entry == &name || entry == app_name)
     }
 }
 

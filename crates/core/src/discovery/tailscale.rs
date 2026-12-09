@@ -161,11 +161,43 @@ fn cli_candidates() -> Vec<PathBuf> {
         );
     }
     candidates.push(PathBuf::from("tailscale"));
+    #[cfg(target_os = "macos")]
+    {
+        candidates.extend(macos_bundle_cli());
+        if let Some(prefix) = std::env::var_os("HOMEBREW_PREFIX").filter(|path| !path.is_empty()) {
+            candidates.push(PathBuf::from(prefix).join("bin").join("tailscale"));
+        }
+        // Finder launches with a shorter PATH than an interactive terminal.
+        candidates.extend([
+            PathBuf::from("/usr/local/bin/tailscale"),
+            PathBuf::from("/opt/homebrew/bin/tailscale"),
+        ]);
+    }
     candidates
 }
 
+#[cfg(target_os = "macos")]
+fn macos_bundle_cli() -> Option<PathBuf> {
+    use std::ffi::{c_char, CStr, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+
+    unsafe extern "C" {
+        fn rc_tailscale_bundle_path(path: *mut c_char, capacity: usize) -> bool;
+    }
+
+    let mut path = [0u8; 4096];
+    if !unsafe { rc_tailscale_bundle_path(path.as_mut_ptr().cast(), path.len()) } {
+        return None;
+    }
+    let path = CStr::from_bytes_until_nul(&path).ok()?;
+    Some(PathBuf::from(OsStr::from_bytes(path.to_bytes())))
+}
+
 fn run(cli: &Path) -> Result<Status> {
-    let mut child = Command::new(cli)
+    let mut command = Command::new(cli);
+    #[cfg(target_os = "macos")]
+    command.env("TAILSCALE_BE_CLI", "1");
+    let mut child = command
         .args(["status", "--json"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

@@ -82,6 +82,9 @@ jobs:
       - name: Build release
         run: cargo build --workspace --release --locked --target x86_64-pc-windows-msvc
 
+      - name: Exercise the Windows desktop in an isolated profile
+        run: python scripts/measure-windows-ui.py target/x86_64-pc-windows-msvc/release/rookieclip-daemon.exe target/windows-desktop-smoke/results.json --private-desktop --repetitions 2 --idle-seconds 1 --exercise-slint
+
       - name: Package Windows x64 portable ZIP
         id: windows-portable
         shell: pwsh
@@ -184,7 +187,8 @@ jobs:
           (cd "$(dirname "$archive")" &&
             shasum -a 256 -c "$(basename "$archive").sha256" "$(basename "$installer").sha256")
           smoke="$(mktemp -d)"
-          trap 'hdiutil detach "$smoke/volume" >/dev/null 2>&1 || true; rm -rf "$smoke"' EXIT
+          desktop_pid=
+          trap 'if [[ -n "$desktop_pid" ]]; then kill "$desktop_pid" 2>/dev/null || true; fi; hdiutil detach "$smoke/volume" >/dev/null 2>&1 || true; rm -rf "$smoke"' EXIT
           ditto -x -k "$archive" "$smoke/portable"
           "$smoke/portable/rookieclip-daemon" --version
           "$smoke/portable/rookieclip-daemon" --help
@@ -199,16 +203,30 @@ jobs:
           plutil -lint "$app/Contents/Info.plist"
           codesign --verify --deep --strict "$app"
           cmp <("$smoke/portable/rookieclip-daemon" --version) <("$app/Contents/MacOS/rookieclip-daemon" --version)
-          "$app/Contents/MacOS/RookieClip" --version > "$smoke/expected"
+          "$app/Contents/MacOS/rookieclip-daemon" --version > "$smoke/expected"
           open -n -W --stdout "$smoke/launched" "$app" --args --version
           cmp "$smoke/expected" "$smoke/launched"
-          open -n "$app"
-          history="$HOME/Library/Application Support/RookieClip/history.sqlite3"
-          for attempt in {1..20}; do
-            test -s "$history" && break
+          export ROOKIECLIP_DB_PATH="$smoke/desktop.sqlite3"
+          desktop="$app/Contents/MacOS/rookieclip-daemon"
+          "$desktop" > "$smoke/desktop.log" 2>&1 &
+          desktop_pid=$!
+          for attempt in {1..30}; do
+            if grep -q 'watching macOS clipboard' "$smoke/desktop.log"; then break; fi
+            if ! kill -0 "$desktop_pid" 2>/dev/null; then break; fi
             sleep 1
           done
-          test -s "$history"
+          cat "$smoke/desktop.log"
+          grep -q 'desktop initialized.*menu=true.*hotkey_ready=true' "$smoke/desktop.log"
+          printf 'RookieClip 试运行剪贴板\n' | pbcopy
+          for attempt in {1..10}; do
+            if "$desktop" --history | grep -q '试运行剪贴板'; then break; fi
+            sleep 1
+          done
+          "$desktop" --history | grep -q '试运行剪贴板'
+          "$desktop" --ui
+          sleep 2
+          mkdir -p target/ui-previews
+          screencapture -x target/ui-previews/rookieclip-macos.png || true
           printf 'archive=%s\n' "$archive" >> "$GITHUB_OUTPUT"
           printf 'installer=%s\n' "$installer" >> "$GITHUB_OUTPUT"
 
@@ -229,3 +247,10 @@ jobs:
             ${{ steps.package.outputs.installer }}
             ${{ steps.package.outputs.installer }}.sha256
           if-no-files-found: error
+
+      - name: Upload Mac desktop preview
+        uses: actions/upload-artifact@v7
+        with:
+          name: rookieclip-macos-${{ matrix.arch }}-desktop-preview
+          path: target/ui-previews/rookieclip-macos.png
+          if-no-files-found: ignore

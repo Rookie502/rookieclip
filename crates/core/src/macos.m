@@ -81,6 +81,16 @@ void rc_pasteboard_read(Bytes ownSource, size_t maxText, size_t maxImage,
             [[board dataForType:sourceType] isEqualToData:dataFromBytes(ownSource)]) {
             return;
         }
+        NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+        NSString *identifier = [board stringForType:@"org.nspasteboard.source"];
+        NSURL *app = identifier.length ? [workspace URLForApplicationWithBundleIdentifier:identifier] : nil;
+        if (!app) {
+            app = workspace.frontmostApplication.bundleURL;
+        }
+        const char *appPath = app.fileSystemRepresentation;
+        if (appPath) {
+            capture(context, 4, (Bytes){(const uint8_t *)appPath, strlen(appPath)});
+        }
         if ([types containsObject:NSPasteboardTypeFileURL]) {
             NSDictionary *options = @{NSPasteboardURLReadingFileURLsOnlyKey: @YES};
             NSArray<NSURL *> *urls = [board readObjectsForClasses:@[NSURL.class] options:options];
@@ -102,6 +112,21 @@ void rc_pasteboard_read(Bytes ownSource, size_t maxText, size_t maxImage,
         NSData *text = [[board stringForType:NSPasteboardTypeString] dataUsingEncoding:NSUTF8StringEncoding];
         captureData(text, maxText, 0, capture, context);
         captureData([board dataForType:NSPasteboardTypeHTML], maxText, 1, capture, context);
+    }
+}
+
+bool rc_tailscale_bundle_path(char *path, size_t size) {
+    @autoreleasepool {
+        NSArray<NSString *> *identifiers = @[@"io.tailscale.ipn.macsys", @"io.tailscale.ipn.macos"];
+        for (NSString *identifier in identifiers) {
+            NSURL *url = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:identifier];
+            NSBundle *bundle = url ? [NSBundle bundleWithURL:url] : nil;
+            NSURL *executable = bundle.executableURL;
+            if (executable && [executable getFileSystemRepresentation:path maxLength:size]) {
+                return true;
+            }
+        }
+        return false;
     }
 }
 

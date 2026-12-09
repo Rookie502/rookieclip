@@ -24,6 +24,7 @@ export global PreferencesUi {
     in property <bool> count-limited;
     in property <string> physical-size;
     in property <string> version;
+    in property <string> platform-name: "Windows";
     in property <string> data-path;
     in property <bool> confirm-retention;
     callback edit(int, string);
@@ -203,7 +204,7 @@ export component PreferencesBody inherits Rectangle {
                                     alignment: center;
                                     spacing: Theme.unit;
                                     SectionTitle { text: "RookieClip"; }
-                                    Note { text: PreferencesUi.version + "  ·  Windows  ·  MIT"; }
+                                    Note { text: PreferencesUi.version + "  ·  " + PreferencesUi.platform-name + "  ·  MIT"; }
                                 }
                             }
                             Note { text: "本地优先的跨设备剪贴板。历史和接收文件保存在本机。"; }

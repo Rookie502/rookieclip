@@ -1,0 +1,435 @@
+#import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
+#import <Carbon/Carbon.h>
+#import <ServiceManagement/ServiceManagement.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+#include <unistd.h>
+
+typedef void (*DesktopEvent)(void *, uint32_t);
+
+enum {
+    RcHotkey, RcTrayOpen, RcSettings, RcStartup, RcQuit, RcQuickSize, RcExit,
+};
+
+@interface RCDesktopShell : NSObject
+@property (nonatomic) DesktopEvent event;
+@property (nonatomic) void *context;
+@property (nonatomic, strong) NSStatusItem *item;
+@property (nonatomic, strong) NSMenu *menu;
+@property (nonatomic, strong) NSMenuItem *startup;
+@property (nonatomic) EventHandlerRef eventHandler;
+@property (nonatomic) EventHotKeyRef hotkey;
+@end
+
+@implementation RCDesktopShell
+- (void)emit:(uint32_t)event {
+    self.event(self.context, event);
+}
+
+- (void)click:(NSStatusBarButton *)button {
+    if (NSApp.currentEvent.type == NSEventTypeRightMouseUp) {
+        [self.menu popUpMenuPositioningItem:nil atLocation:NSZeroPoint inView:button];
+    } else {
+        [self emit:RcTrayOpen];
+    }
+}
+
+- (void)command:(NSMenuItem *)item {
+    [self emit:(uint32_t)item.tag];
+}
+
+- (void)resized:(NSNotification *)notice {
+    [self emit:RcQuickSize];
+}
+
+- (void)terminating:(NSNotification *)notice {
+    [self emit:RcExit];
+}
+@end
+
+static OSStatus hotkey_event(EventHandlerCallRef next, EventRef event, void *context) {
+    EventHotKeyID identity;
+    OSStatus result = GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID,
+                                        NULL, sizeof(identity), NULL, &identity);
+    if (result != noErr || identity.signature != 'RClp' || identity.id != 1) {
+        return eventNotHandledErr;
+    }
+    RCDesktopShell *shell = (__bridge RCDesktopShell *)context;
+    [shell emit:RcHotkey];
+    return noErr;
+}
+
+void rc_desktop_prepare(void) {
+    [NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyAccessory];
+}
+
+void *rc_desktop_create(DesktopEvent event, void *context) {
+    RCDesktopShell *shell = [RCDesktopShell new];
+    shell.event = event;
+    shell.context = context;
+    shell.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+    NSStatusBarButton *button = shell.item.button;
+    if (@available(macOS 11.0, *)) {
+        button.image = [NSImage imageWithSystemSymbolName:@"list.clipboard"
+                                accessibilityDescription:@"RookieClip"];
+    }
+    if (!button.image) {
+        button.title = @"RC";
+    }
+    button.toolTip = @"RookieClip";
+    button.target = shell;
+    button.action = @selector(click:);
+    [button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
+
+    shell.menu = [NSMenu new];
+    shell.menu.autoenablesItems = NO;
+    NSArray<NSString *> *titles = @[@"设置", @"登录时启动", @"退出"];
+    for (NSUInteger index = 0; index < titles.count; index++) {
+        NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:titles[index]
+                                                action:@selector(command:) keyEquivalent:@""];
+        item.target = shell;
+        item.tag = RcSettings + index;
+        [shell.menu addItem:item];
+        if (item.tag == RcStartup) {
+            shell.startup = item;
+        }
+    }
+
+    EventTypeSpec pressed = {kEventClassKeyboard, kEventHotKeyPressed};
+    EventHandlerRef handler = NULL;
+    if (InstallEventHandler(GetApplicationEventTarget(), hotkey_event, 1, &pressed,
+                            (__bridge void *)shell, &handler) == noErr) {
+        shell.eventHandler = handler;
+    }
+    [NSNotificationCenter.defaultCenter addObserver:shell selector:@selector(terminating:)
+        name:NSApplicationWillTerminateNotification object:NSApp];
+    return (__bridge_retained void *)shell;
+}
+
+void rc_desktop_clear_hotkey(void *opaque) {
+    RCDesktopShell *shell = (__bridge RCDesktopShell *)opaque;
+    if (shell.hotkey) {
+        UnregisterEventHotKey(shell.hotkey);
+        shell.hotkey = NULL;
+    }
+}
+
+void rc_desktop_destroy(void *opaque) {
+    RCDesktopShell *shell = CFBridgingRelease(opaque);
+    rc_desktop_clear_hotkey((__bridge void *)shell);
+    if (shell.eventHandler) {
+        RemoveEventHandler(shell.eventHandler);
+    }
+    [NSNotificationCenter.defaultCenter removeObserver:shell];
+    if (shell.item) {
+        [NSStatusBar.systemStatusBar removeStatusItem:shell.item];
+    }
+}
+
+bool rc_desktop_has_menu_bar_item(void *opaque) {
+    return ((__bridge RCDesktopShell *)opaque).item != nil;
+}
+
+void rc_desktop_update_startup(void *opaque, bool enabled, bool available) {
+    RCDesktopShell *shell = (__bridge RCDesktopShell *)opaque;
+    shell.startup.state = enabled ? NSControlStateValueOn : NSControlStateValueOff;
+    shell.startup.enabled = available;
+}
+
+// Use the same letter, number and function-key syntax as the Windows settings.
+static int hotkey_code(uint32_t key) {
+    static const UInt32 letters[] = {
+        kVK_ANSI_A, kVK_ANSI_B, kVK_ANSI_C, kVK_ANSI_D, kVK_ANSI_E, kVK_ANSI_F,
+        kVK_ANSI_G, kVK_ANSI_H, kVK_ANSI_I, kVK_ANSI_J, kVK_ANSI_K, kVK_ANSI_L,
+        kVK_ANSI_M, kVK_ANSI_N, kVK_ANSI_O, kVK_ANSI_P, kVK_ANSI_Q, kVK_ANSI_R,
+        kVK_ANSI_S, kVK_ANSI_T, kVK_ANSI_U, kVK_ANSI_V, kVK_ANSI_W, kVK_ANSI_X,
+        kVK_ANSI_Y, kVK_ANSI_Z,
+    };
+    static const UInt32 digits[] = {
+        kVK_ANSI_0, kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4,
+        kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9,
+    };
+    static const UInt32 functions[] = {
+        kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6,
+        kVK_F7, kVK_F8, kVK_F9, kVK_F10, kVK_F11,
+    };
+    if (key >= 'A' && key <= 'Z') {
+        return letters[key - 'A'];
+    }
+    if (key >= '0' && key <= '9') {
+        return digits[key - '0'];
+    }
+    if (key >= 0x70 && key <= 0x7a) {
+        return functions[key - 0x70];
+    }
+    return -1;
+}
+
+bool rc_desktop_register_hotkey(void *opaque, uint32_t modifiers, uint32_t key) {
+    RCDesktopShell *shell = (__bridge RCDesktopShell *)opaque;
+    int code = hotkey_code(key);
+    if (!shell.eventHandler || code < 0) {
+        return false;
+    }
+    UInt32 flags = (modifiers & 1 ? optionKey : 0) |
+                   (modifiers & 2 ? controlKey : 0) |
+                   (modifiers & 4 ? shiftKey : 0) |
+                   (modifiers & 8 ? cmdKey : 0);
+    EventHotKeyID identity = {'RClp', 1};
+    EventHotKeyRef hotkey = NULL;
+    if (RegisterEventHotKey((UInt32)code, flags, identity, GetApplicationEventTarget(),
+                            0, &hotkey) != noErr) {
+        return false;
+    }
+    shell.hotkey = hotkey;
+    return true;
+}
+
+static NSWindow *window_for(void *view) {
+    return ((__bridge NSView *)view).window;
+}
+
+bool rc_desktop_watch_quick_size(void *opaque, void *view) {
+    NSWindow *window = window_for(view);
+    if (!window) {
+        return false;
+    }
+    RCDesktopShell *shell = (__bridge RCDesktopShell *)opaque;
+    window.styleMask |= NSWindowStyleMaskResizable;
+    [NSNotificationCenter.defaultCenter removeObserver:shell
+        name:NSWindowDidEndLiveResizeNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:shell selector:@selector(resized:)
+        name:NSWindowDidEndLiveResizeNotification object:window];
+    return true;
+}
+
+uintptr_t rc_desktop_window_id(void *view) {
+    return (uintptr_t)(__bridge void *)window_for(view);
+}
+
+bool rc_desktop_visible(void *view) {
+    return window_for(view).isVisible;
+}
+
+bool rc_desktop_active(void *view) {
+    return NSApp.isActive && window_for(view).isKeyWindow;
+}
+
+static void activate_self(void) {
+    if (@available(macOS 14.0, *)) {
+        [NSApp activate];
+    } else {
+        [NSApp activateIgnoringOtherApps:YES];
+    }
+}
+
+void rc_desktop_activate(void *view) {
+    NSWindow *window = window_for(view);
+    if (window) {
+        if (window.isMiniaturized) {
+            [window deminiaturize:nil];
+        }
+        activate_self();
+        [window makeKeyAndOrderFront:nil];
+    }
+}
+
+void rc_desktop_show_inactive(void *view) {
+    [window_for(view) orderFrontRegardless];
+}
+
+bool rc_desktop_topmost(void *view, bool enabled) {
+    NSWindow *window = window_for(view);
+    if (!window) {
+        return false;
+    }
+    window.level = enabled ? NSFloatingWindowLevel : NSNormalWindowLevel;
+    return true;
+}
+
+void rc_desktop_position(void *view, int32_t width, int32_t height) {
+    NSWindow *window = window_for(view);
+    if (!window) {
+        return;
+    }
+    NSPoint cursor = NSEvent.mouseLocation;
+    NSScreen *screen = NSScreen.mainScreen;
+    for (NSScreen *candidate in NSScreen.screens) {
+        if (NSPointInRect(cursor, candidate.frame)) {
+            screen = candidate;
+            break;
+        }
+    }
+    if (!screen) {
+        return;
+    }
+    NSRect work = screen.visibleFrame;
+    const CGFloat margin = 18.0;
+    [window setContentSize:NSMakeSize(MAX(1, MIN(width, NSWidth(work) - margin * 2)),
+                                     MAX(1, MIN(height, NSHeight(work) - margin * 2)))];
+    NSRect frame = window.frame;
+    frame.origin.x = MAX(NSMinX(work), NSMaxX(work) - NSWidth(frame) - margin);
+    frame.origin.y = NSMinY(work) + margin;
+    [window setFrameOrigin:frame.origin];
+}
+
+bool rc_desktop_size(void *view, int32_t *width, int32_t *height) {
+    NSView *content = window_for(view).contentView;
+    if (!content) {
+        return false;
+    }
+    *width = (int32_t)NSWidth(content.bounds);
+    *height = (int32_t)NSHeight(content.bounds);
+    return true;
+}
+
+bool rc_desktop_composing(void) {
+    id responder = NSApp.keyWindow.firstResponder;
+    return [responder respondsToSelector:@selector(hasMarkedText)]
+           && [(id<NSTextInputClient>)responder hasMarkedText];
+}
+
+int32_t rc_desktop_frontmost(uintptr_t *window) {
+    pid_t pid = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+    *window = pid == getpid() ? (uintptr_t)(__bridge void *)NSApp.keyWindow : 0;
+    return pid;
+}
+
+void rc_desktop_restore(int32_t pid, uintptr_t window) {
+    if (pid == getpid()) {
+        for (NSWindow *candidate in NSApp.windows) {
+            if ((uintptr_t)(__bridge void *)candidate == window && candidate.isVisible) {
+                activate_self();
+                [candidate makeKeyAndOrderFront:nil];
+                break;
+            }
+        }
+        return;
+    }
+    NSRunningApplication *target = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    if (!target || target.isTerminated) {
+        return;
+    }
+    if (@available(macOS 14.0, *)) {
+        [NSApp yieldActivationToApplication:target];
+        [target activateWithOptions:0];
+    } else {
+        [target activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+    }
+}
+
+bool rc_desktop_keys_released(void) {
+    CGEventSourceStateID state = kCGEventSourceStateCombinedSessionState;
+    CGEventFlags flags = CGEventSourceFlagsState(state);
+    return !(flags & (kCGEventFlagMaskAlternate | kCGEventFlagMaskControl |
+                      kCGEventFlagMaskCommand | kCGEventFlagMaskShift |
+                      kCGEventFlagMaskSecondaryFn))
+           && !CGEventSourceKeyState(state, kVK_Return)
+           && !CGEventSourceKeyState(state, kVK_ANSI_KeypadEnter);
+}
+
+bool rc_desktop_paste(int32_t pid) {
+    if (NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != pid) {
+        return false;
+    }
+    if (!AXIsProcessTrusted()) {
+        // Request permission only after an explicit paste action, once per launch.
+        static bool requested = false;
+        if (!requested) {
+            requested = true;
+            AXIsProcessTrustedWithOptions(
+                (__bridge CFDictionaryRef)@{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES});
+        }
+        return false;
+    }
+    CGEventRef down = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_V, true);
+    CGEventRef up = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_V, false);
+    if (!down || !up) {
+        if (down) CFRelease(down);
+        if (up) CFRelease(up);
+        return false;
+    }
+    CGEventSetFlags(down, kCGEventFlagMaskCommand);
+    CGEventSetFlags(up, kCGEventFlagMaskCommand);
+    CGEventPostToPid(pid, down);
+    CGEventPostToPid(pid, up);
+    CFRelease(down);
+    CFRelease(up);
+    return true;
+}
+
+bool rc_desktop_startup_supported(void) {
+    if (@available(macOS 13.0, *)) {
+        return [NSBundle.mainBundle.bundlePath.pathExtension isEqualToString:@"app"];
+    }
+    return false;
+}
+
+bool rc_desktop_startup_needs_approval(void) {
+    if (@available(macOS 13.0, *)) {
+        return rc_desktop_startup_supported() &&
+               SMAppService.mainAppService.status == SMAppServiceStatusRequiresApproval;
+    }
+    return false;
+}
+
+int32_t rc_desktop_set_startup(bool enabled) {
+    @autoreleasepool {
+        if (@available(macOS 13.0, *)) {
+            if (!rc_desktop_startup_supported()) {
+                return -1;
+            }
+            SMAppService *service = SMAppService.mainAppService;
+            SMAppServiceStatus status = service.status;
+            if (enabled && (status == SMAppServiceStatusEnabled ||
+                            status == SMAppServiceStatusRequiresApproval)) {
+                return 0;
+            }
+            if (!enabled && (status == SMAppServiceStatusNotRegistered ||
+                             status == SMAppServiceStatusNotFound)) {
+                return 0;
+            }
+            NSError *error = nil;
+            BOOL ok = enabled ? [service registerAndReturnError:&error]
+                              : [service unregisterAndReturnError:&error];
+            return ok ? 0 : (error ? (int32_t)error.code : -2);
+        }
+    }
+    return -1;
+}
+
+bool rc_desktop_app_icon(const char *path, uint8_t *rgba, size_t size) {
+    @autoreleasepool {
+        NSString *file = [NSFileManager.defaultManager stringWithFileSystemRepresentation:path
+                                                                                  length:strlen(path)];
+        NSImage *icon = [NSWorkspace.sharedWorkspace iconForFile:file];
+        if (!icon) {
+            return false;
+        }
+        // Core Graphics writes premultiplied RGBA. Convert back for Slint's Image.
+        CGColorSpaceRef colors = CGColorSpaceCreateDeviceRGB();
+        CGContextRef context = CGBitmapContextCreate(rgba, size, size, 8, size * 4, colors,
+            kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+        CGColorSpaceRelease(colors);
+        if (!context) {
+            return false;
+        }
+        NSRect rect = NSMakeRect(0, 0, size, size);
+        CGImageRef image = [icon CGImageForProposedRect:&rect context:nil hints:nil];
+        if (image) {
+            CGContextDrawImage(context, NSRectToCGRect(rect), image);
+            for (size_t offset = 0; offset < size * size * 4; offset += 4) {
+                uint8_t alpha = rgba[offset + 3];
+                if (alpha) {
+                    for (size_t channel = 0; channel < 3; channel++) {
+                        rgba[offset + channel] = (uint8_t)(rgba[offset + channel] * 255 / alpha);
+                    }
+                }
+            }
+        }
+        CGContextRelease(context);
+        return image != NULL;
+    }
+}

@@ -5,14 +5,20 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT,
+};
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETFOCUS,
     NIN_SELECT, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use super::platform::{QUICK_SIZE, QUICK_WHEEL};
+use super::platform::{self, WindowHandle, QUICK_SIZE, QUICK_WHEEL};
+use super::{focus::Target, Hotkey};
 
+const HOTKEY_ID: i32 = 1;
 const TRAY_CALLBACK: u32 = WM_APP + 27;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 const TRAY_SETTINGS: u32 = 321;
@@ -41,10 +47,11 @@ pub enum Event {
 }
 
 pub struct Shell {
-    pub hwnd: HWND,
+    hwnd: HWND,
     pub events: Receiver<Event>,
     _surface: Box<Surface>,
     tray: bool,
+    hotkey: bool,
 }
 
 struct Surface {
@@ -53,7 +60,8 @@ struct Surface {
 }
 
 impl Shell {
-    pub fn new(instance: HINSTANCE) -> windows::core::Result<Self> {
+    pub fn new() -> windows::core::Result<Self> {
+        let instance = HINSTANCE(unsafe { GetModuleHandleW(None)? }.0);
         let register = WNDCLASSW {
             lpfnWndProc: Some(proc),
             hInstance: instance,
@@ -90,7 +98,36 @@ impl Shell {
             events,
             _surface: surface,
             tray: add_tray(hwnd),
+            hotkey: false,
         })
+    }
+
+    pub fn register_hotkey(&mut self, key: Hotkey) -> bool {
+        self.hotkey = unsafe {
+            RegisterHotKey(
+                Some(self.hwnd),
+                HOTKEY_ID,
+                HOT_KEY_MODIFIERS(key.modifiers) | MOD_NOREPEAT,
+                key.key,
+            )
+        }
+        .is_ok();
+        self.hotkey
+    }
+
+    pub fn clear_hotkey(&mut self) {
+        if self.hotkey {
+            let _ = unsafe { UnregisterHotKey(Some(self.hwnd), HOTKEY_ID) };
+            self.hotkey = false;
+        }
+    }
+
+    pub fn owns_target(&self, target: Target) -> bool {
+        target.is_window(self.hwnd)
+    }
+
+    pub fn configure_quick(&self, window: WindowHandle) -> std::io::Result<()> {
+        platform::configure_quick(window, self.hwnd)
     }
 
     pub fn has_tray(&self) -> bool {
@@ -193,6 +230,7 @@ fn add_tray(hwnd: HWND) -> bool {
 
 impl Drop for Shell {
     fn drop(&mut self) {
+        self.clear_hotkey();
         unsafe {
             if self.has_tray() {
                 let _ = Shell_NotifyIconW(NIM_DELETE, &notice(self.hwnd));
@@ -207,7 +245,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
     if let Some(state) = state {
         let event = match msg {
             TRAY_CALLBACK => Some(Event::Tray(lparam)),
-            WM_HOTKEY if wparam.0 == super::HOTKEY_ID as usize => Some(Event::Hotkey),
+            WM_HOTKEY if wparam.0 == HOTKEY_ID as usize => Some(Event::Hotkey),
             QUICK_SIZE => Some(Event::QuickSize),
             QUICK_WHEEL => Some(Event::QuickWheel((wparam.0 >> 16) as i16)),
             WM_CLOSE => Some(Event::Exit),

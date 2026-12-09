@@ -1,0 +1,123 @@
+//! Native macOS behavior for the same windows displayed by the Win32 host.
+
+use std::{ffi::c_void, io, process::Command};
+
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use rookieclip_core::config::Preferences;
+
+use super::macos as native;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::desktop) struct WindowHandle(pub(in crate::desktop) *mut c_void);
+
+pub(in crate::desktop) const PLATFORM_NAME: &str = "macOS";
+pub(in crate::desktop) const HOTKEY_EXAMPLE: &str = "例如 Option+Shift+V";
+pub(in crate::desktop) const IGNORED_APPS_EXAMPLE: &str =
+    "填写应用名称，以逗号分隔，例如 Safari.app";
+pub(in crate::desktop) const QUICK_HINT: &str = "↑ ↓ 选择   Enter 粘贴   ⌘+Enter 复制";
+pub(in crate::desktop) const MANUAL_PASTE: &str = "已复制，请在原窗口手动 ⌘+V";
+
+pub(in crate::desktop) fn prepare() {
+    unsafe { native::rc_desktop_prepare() }
+}
+
+pub(in crate::desktop) fn handle(window: &slint::Window) -> io::Result<WindowHandle> {
+    let handle = window.window_handle();
+    match handle.window_handle().map_err(io::Error::other)?.as_raw() {
+        RawWindowHandle::AppKit(handle) => Ok(WindowHandle(handle.ns_view.as_ptr())),
+        _ => Err(io::Error::other("RookieClip requires an AppKit window")),
+    }
+}
+
+pub(in crate::desktop) fn visible(window: WindowHandle) -> bool {
+    unsafe { native::rc_desktop_visible(window.0) }
+}
+
+pub(in crate::desktop) fn is_active(window: WindowHandle) -> bool {
+    unsafe { native::rc_desktop_active(window.0) }
+}
+
+pub(in crate::desktop) fn activate(window: WindowHandle) {
+    unsafe { native::rc_desktop_activate(window.0) }
+}
+
+pub(in crate::desktop) fn show_inactive(window: WindowHandle) {
+    unsafe { native::rc_desktop_show_inactive(window.0) }
+}
+
+pub(in crate::desktop) fn topmost(window: WindowHandle, enabled: bool) -> bool {
+    unsafe { native::rc_desktop_topmost(window.0, enabled) }
+}
+
+pub(in crate::desktop) fn position_quick(window: &slint::Window, size: (i32, i32)) {
+    if let Ok(window) = handle(window) {
+        unsafe { native::rc_desktop_position(window.0, size.0, size.1) }
+    }
+}
+
+pub(in crate::desktop) fn quick_size(window: WindowHandle) -> Option<(i32, i32)> {
+    let (mut width, mut height) = (0, 0);
+    unsafe { native::rc_desktop_size(window.0, &mut width, &mut height) }.then_some((width, height))
+}
+
+pub(in crate::desktop) fn composing() -> bool {
+    unsafe { native::rc_desktop_composing() }
+}
+
+pub(in crate::desktop) fn display_hotkey(text: &str) -> String {
+    text.split('+')
+        .map(|part| {
+            let part = part.trim();
+            match part.to_ascii_uppercase().as_str() {
+                "OPTION" | "ALT" | "⌥" => "⌥",
+                "COMMAND" | "CMD" | "WIN" | "⌘" => "⌘",
+                "SHIFT" | "⇧" => "⇧",
+                "CONTROL" | "CTRL" | "⌃" => "⌃",
+                _ => part,
+            }
+        })
+        .collect()
+}
+
+pub(in crate::desktop) fn editable_hotkey(text: &str) -> String {
+    text.split('+')
+        .map(|part| {
+            let part = part.trim();
+            match part.to_ascii_uppercase().as_str() {
+                "ALT" | "⌥" => "Option",
+                "WIN" | "CMD" | "⌘" => "Command",
+                "CTRL" | "⌃" => "Control",
+                "⇧" => "Shift",
+                _ => part,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+pub(in crate::desktop) fn startup_supported() -> bool {
+    unsafe { native::rc_desktop_startup_supported() }
+}
+
+pub(in crate::desktop) fn startup_needs_approval() -> bool {
+    unsafe { native::rc_desktop_startup_needs_approval() }
+}
+
+pub(in crate::desktop) fn set_startup(preferences: &Preferences) -> rookieclip_core::Result<()> {
+    match unsafe { native::rc_desktop_set_startup(preferences.start_on_login) } {
+        0 => Ok(()),
+        -1 => Err(io::Error::other(
+            "请将 RookieClip.app 安装到应用程序后设置登录启动（macOS 13 或更新版本）",
+        )
+        .into()),
+        code => Err(io::Error::other(format!("无法设置登录启动（{code}）")).into()),
+    }
+}
+
+pub(in crate::desktop) fn open_path(_: &slint::Window, target: &str) -> bool {
+    Command::new("/usr/bin/open")
+        .arg("--")
+        .arg(target)
+        .status()
+        .is_ok_and(|status| status.success())
+}

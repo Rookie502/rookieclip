@@ -1,0 +1,36 @@
+//! AppKit and Carbon entry points for the shared desktop host.
+
+use std::ffi::{c_char, c_void};
+
+pub(super) type EventCallback = extern "C" fn(*mut c_void, u32);
+
+unsafe extern "C" {
+    pub(super) fn rc_desktop_prepare();
+    pub(super) fn rc_desktop_create(callback: EventCallback, context: *mut c_void) -> *mut c_void;
+    pub(super) fn rc_desktop_destroy(shell: *mut c_void);
+    pub(super) fn rc_desktop_has_menu_bar_item(shell: *mut c_void) -> bool;
+    pub(super) fn rc_desktop_update_startup(shell: *mut c_void, enabled: bool, available: bool);
+    pub(super) fn rc_desktop_register_hotkey(shell: *mut c_void, modifiers: u32, key: u32) -> bool;
+    pub(super) fn rc_desktop_clear_hotkey(shell: *mut c_void);
+    pub(super) fn rc_desktop_watch_quick_size(shell: *mut c_void, view: *mut c_void) -> bool;
+
+    pub(super) fn rc_desktop_window_id(view: *mut c_void) -> usize;
+    pub(super) fn rc_desktop_visible(view: *mut c_void) -> bool;
+    pub(super) fn rc_desktop_active(view: *mut c_void) -> bool;
+    pub(super) fn rc_desktop_activate(view: *mut c_void);
+    pub(super) fn rc_desktop_show_inactive(view: *mut c_void);
+    pub(super) fn rc_desktop_topmost(view: *mut c_void, enabled: bool) -> bool;
+    pub(super) fn rc_desktop_position(view: *mut c_void, width: i32, height: i32);
+    pub(super) fn rc_desktop_size(view: *mut c_void, width: *mut i32, height: *mut i32) -> bool;
+    pub(super) fn rc_desktop_composing() -> bool;
+    pub(super) fn rc_desktop_frontmost(window: *mut usize) -> i32;
+    pub(super) fn rc_desktop_restore(pid: i32, window: usize);
+    pub(super) fn rc_desktop_keys_released() -> bool;
+    pub(super) fn rc_desktop_paste(pid: i32) -> bool;
+
+    pub(super) fn rc_desktop_startup_supported() -> bool;
+    pub(super) fn rc_desktop_startup_needs_approval() -> bool;
+    pub(super) fn rc_desktop_set_startup(enabled: bool) -> i32;
+
+    pub(super) fn rc_desktop_app_icon(path: *const c_char, rgba: *mut u8, size: usize) -> bool;
+}

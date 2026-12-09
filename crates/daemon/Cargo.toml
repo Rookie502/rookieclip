@@ -18,6 +18,7 @@ name = "RookieClip"
 path = "src/launcher.rs"
 
 [build-dependencies]
+cc = "1"
 embed-resource = "3.0.12"
 slint-build = "=1.19.1"
 
@@ -28,9 +29,11 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 raw-window-handle = "0.6"
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-software", "raw-window-handle-06", "accessibility"] }
+
+[target.'cfg(windows)'.dependencies]
 velopack = "=1.2.161"
 windows = { version = "0.62", features = [
     "Win32_Foundation",

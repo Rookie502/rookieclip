@@ -8,7 +8,7 @@ use std::time::Duration;
 use velopack::{sources::GithubSource, UpdateCheck, UpdateManager, VelopackAsset};
 
 const APP_ID: &str = "RookieClip.Program";
-const REPOSITORY: &str = "https://github.com/Rookie502/rookieclip";
+const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 pub(crate) struct Updates {

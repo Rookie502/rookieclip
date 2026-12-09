@@ -19,10 +19,6 @@ use serde::Deserialize;
 
 use crate::error::{Error, Result};
 
-/// Default install location of the Tailscale CLI on Windows.
-#[cfg(windows)]
-pub const WINDOWS_CLI: &str = r"C:\Program Files\Tailscale\tailscale.exe";
-
 /// A peer that is online and has an IPv4 address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Peer {
@@ -131,14 +127,19 @@ pub fn is_tailnet_ipv4(ip: Ipv4Addr) -> bool {
 
 /// Runs `tailscale status --json` and parses the result.
 ///
-/// Prefers the default Windows installation, then looks for `tailscale` on `PATH`.
+/// Honors the configured CLI, with the Windows installation and PATH as defaults.
 pub fn read_status() -> Result<Status> {
+    if let Some(cli) = std::env::var_os("ROOKIECLIP_TAILSCALE_CLI").filter(|path| !path.is_empty())
+    {
+        return run(Path::new(&cli));
+    }
     let mut last_error = None;
 
     for cli in cli_candidates() {
         match run(&cli) {
             Ok(status) => return Ok(status),
             Err(Error::TailscaleAccessDenied) => return Err(Error::TailscaleAccessDenied),
+            Err(Error::TailscaleMissing) => {}
             Err(err) => last_error = Some(err),
         }
     }
@@ -147,12 +148,20 @@ pub fn read_status() -> Result<Status> {
 }
 
 fn cli_candidates() -> Vec<PathBuf> {
-    [
-        #[cfg(windows)]
-        PathBuf::from(WINDOWS_CLI),
-        PathBuf::from("tailscale"),
-    ]
-    .into()
+    let mut candidates = Vec::new();
+    #[cfg(windows)]
+    if let Some(program_files) = std::env::var_os("ProgramW6432")
+        .or_else(|| std::env::var_os("ProgramFiles"))
+        .filter(|path| !path.is_empty())
+    {
+        candidates.push(
+            PathBuf::from(program_files)
+                .join("Tailscale")
+                .join("tailscale.exe"),
+        );
+    }
+    candidates.push(PathBuf::from("tailscale"));
+    candidates
 }
 
 fn run(cli: &Path) -> Result<Status> {

@@ -20,8 +20,13 @@ sha2 = "0.10"
 spake2 = "0.4"
 thiserror = { workspace = true }
 
-[target.'cfg(windows)'.dependencies]
+[build-dependencies]
+cc = "1"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tracing = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

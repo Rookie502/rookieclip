@@ -2,7 +2,7 @@
 
 **Your clipboard, everywhere.** Private, local-first, multi-device clipboard sync.
 
-RookieClip 是 Windows 上的跨设备剪贴板工具。在一台电脑复制纯文本、图片或文件，可以通过 Tailscale 在另一台电脑粘贴。HTML 会保存到本机历史。设备之间使用加密连接，RookieClip 无需另注册账号。
+RookieClip 是 Windows 和 macOS 上的跨设备剪贴板工具。在一台电脑复制纯文本、图片或文件，可以通过 Tailscale 在另一台电脑粘贴。HTML 会保存到本机历史。设备之间使用加密连接，RookieClip 无需另注册账号。
 
 > 双击 `RookieClip.exe` 打开快捷面板。面板右上角的齿轮进入设置，「全部历史」打开主窗口。主窗口提供历史记录、同步、常规、储存、隐私、关于六个入口。
 
@@ -30,7 +30,7 @@ RookieClip 是 Windows 上的跨设备剪贴板工具。在一台电脑复制纯
 rookieclip/
 ├─ crates/
 │  ├─ core/       # 纯库：剪贴板、传输、存储、发现。不依赖任何 GUI
-│  └─ daemon/     # Windows 后台服务、Slint 桌面与 Win32 系统集成
+│  └─ daemon/     # 剪贴板后台进程和 Windows Slint 桌面
 ├─ docs/
 │  ├─ architecture.md
 │  └─ adr/        # 架构决策记录
@@ -49,6 +49,16 @@ rookieclip/
 
 双机同步需要两台设备已登录同一 Tailscale 网络，并完成 RookieClip 配对。具体命令见下文。便携预览版手动启动，本机历史和文件缓存使用用户数据目录。
 
+## 运行 macOS 便携版
+
+在 [GitHub Releases](https://github.com/Rookie502/rookieclip/releases) 下载便携包。Apple 芯片选择 `arm64`，Intel 芯片选择 `x86_64`。解压后在终端进入该目录，运行采集程序。
+
+```sh
+./rookieclip-daemon
+```
+
+macOS 首版通过终端提供采集、历史查询、写回和 Tailscale 同步。历史窗口、托盘和快捷面板目前由 Windows 桌面版提供。在另一个终端运行 `./rookieclip-daemon --history` 可查询记录。历史默认位于 `~/Library/Application Support/RookieClip/history.sqlite3`，TLS 私钥存放在登录钥匙串。双机同步使用下文的配对命令。
+
 ## 构建
 
 需要 Rust stable 1.95 或更新版本。Windows x64 推荐 MSVC 工具链及 Windows SDK。
@@ -59,7 +69,7 @@ cargo test --workspace --locked
 cargo run -p rookieclip-daemon --locked -- --popup
 ```
 
-GitHub CI 运行格式检查、Windows Clippy 和测试，以及 Linux 核心库测试。检查通过后构建 Windows x64 Release，并生成便携 ZIP 及 SHA-256 校验文件。
+GitHub CI 运行格式检查、Windows Clippy 和测试，以及 Linux 核心库测试。Windows x64、macOS arm64 和 macOS x86_64 各生成便携 ZIP 及 SHA-256 校验文件。
 
 ```powershell
 cargo build --workspace --release --locked --target x86_64-pc-windows-msvc
@@ -67,6 +77,16 @@ cargo build --workspace --release --locked --target x86_64-pc-windows-msvc
 ```
 
 Windows 安装包和增量更新的构建步骤见 [Windows 安装和更新](docs/windows-updates.md)。
+
+在 macOS 安装 Xcode Command Line Tools、Rust 和 Python 3.11 或更新版本后，可以本地构建当前架构的便携包。
+
+```sh
+target="$(rustc -vV | sed -n 's/^host: //p')"
+cargo build --locked --release --target "$target" --bin rookieclip-daemon
+python3 scripts/package-macos.py --target "$target"
+```
+
+脚本从 Cargo 读取版本和构建目录，默认把包放在该目录的 `dist` 下。可用 `--executable` 和 `--output-directory` 分别指定二进制及输出目录。
 
 Slint Viewer 可直接打开源码、热重载或输出实际渲染的 PNG。预览脚本、MCP 交互验证与 Windows 基准命令见 [Slint 开发说明](docs/slint-ui.md)。
 
@@ -115,9 +135,11 @@ cargo run -p rookieclip-daemon -- --ui
 
 需要使用命令行时：
 
-1. 两台 Windows 登录同一 tailnet，在各自的用户会话运行 `rookieclip-daemon.exe --devices`，确认能看到对方的 Tailscale IPv4 地址。
-2. 在 A 运行 `rookieclip-daemon.exe --pair-host <B 的 IPv4>`。在 B 运行 `rookieclip-daemon.exe --pair-join <A 的 IPv4>`，输入 A 显示的六位配对码。比较两端随后显示的短校验串，一致时在两端输入 `yes`。
-3. 两台机器各自运行 `rookieclip-daemon.exe --sync`。复制文本、图片或文件后，在对端粘贴。两端需要允许对方通过 Tailscale 访问 TCP 47820。同步单条文本上限为 1 MiB。
+1. 两台设备登录同一 tailnet，在各自的用户会话运行 `./rookieclip-daemon --devices`，确认能看到对方的 Tailscale IPv4 地址。Windows PowerShell 使用 `.\rookieclip-daemon.exe`。
+2. 在 A 运行 `./rookieclip-daemon --pair-host <B 的 IPv4>`。在 B 运行 `./rookieclip-daemon --pair-join <A 的 IPv4>`，输入 A 显示的六位配对码。比较两端随后显示的短校验串，一致时在两端输入 `yes`。
+3. 两台设备各自运行 `./rookieclip-daemon --sync`。复制文本、图片或文件后，在对端粘贴。两端需要允许对方通过 Tailscale 访问同步端口，默认为 TCP 47820。同步单条文本上限为 1 MiB。
+
+可在启动前设置 `ROOKIECLIP_SYNC_PORT`，参与配对和同步的设备须使用同一个端口。Tailscale CLI 可通过 `ROOKIECLIP_TAILSCALE_CLI` 指定完整路径，适用于 macOS 上通过应用程序安装且 CLI 未加入 `PATH` 的情况。
 
 现有 RookieClip 配对可继续使用。复制同时包含 HTML 和纯文本时，本机保存两种格式，对端收到纯文本。图片以无损 PNG 传输，再向 Windows 提供 PNG、DIBV5 和 DIB。PNG 和 DIBV5 保留透明度。单图上限为 20 MiB PNG 和约 1678 万像素。
 

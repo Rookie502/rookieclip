@@ -5,6 +5,7 @@ param(
     [string] $Executable,
     [Parameter(Mandatory)]
     [string] $OutputDirectory,
+    [ValidateSet('x86_64-pc-windows-msvc')]
     [string] $Target = 'x86_64-pc-windows-msvc'
 )
 

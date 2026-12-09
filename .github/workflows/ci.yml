@@ -2,9 +2,14 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, refactor/slint-ui]
   pull_request:
   workflow_dispatch:
+    inputs:
+      windows_installer:
+        description: Build the Windows installer and update feed
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -78,8 +83,22 @@ jobs:
         run: cargo build --workspace --release --locked --target x86_64-pc-windows-msvc
 
       - name: Package Windows x64 portable ZIP
+        id: windows-portable
         shell: pwsh
-        run: ./scripts/package-windows.ps1 -Executable target/x86_64-pc-windows-msvc/release/rookieclip-daemon.exe -OutputDirectory target/dist
+        run: |
+          $archive = ./scripts/package-windows.ps1 -Executable target/x86_64-pc-windows-msvc/release/rookieclip-daemon.exe -OutputDirectory target/dist
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "archive=$archive"
+
+      - name: Package Windows installer
+        if: inputs.windows_installer
+        shell: pwsh
+        env:
+          PORTABLE_ARCHIVE: ${{ steps.windows-portable.outputs.archive }}
+        run: |
+          $tools = Join-Path $env:RUNNER_TEMP 'velopack'
+          dotnet tool install vpk --tool-path $tools --version 1.2.161
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install Velopack.' }
+          ./scripts/package-update-windows.ps1 -PortableArchive $env:PORTABLE_ARCHIVE -OutputDirectory target/updates -Vpk (Join-Path $tools 'vpk.exe')
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -97,6 +116,14 @@ jobs:
             target/dist/rookieclip-*-windows-x64.zip.sha256
           if-no-files-found: error
 
+      - name: Upload Windows installer and update feed
+        if: inputs.windows_installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: rookieclip-windows-x64-installer
+          path: target/updates/
+          if-no-files-found: error
+
   portability:
     name: core portability (linux)
     runs-on: ubuntu-latest
@@ -112,3 +139,61 @@ jobs:
 
       - name: Test core only
         run: cargo test -p rookieclip-core --locked
+
+  build-macos:
+    name: build and package (macOS ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    needs: [rustfmt]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+          - arch: x86_64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+    env:
+      ROOKIECLIP_TARGET: ${{ matrix.target }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Test
+        run: cargo test --workspace --locked --target "$ROOKIECLIP_TARGET"
+
+      - name: Build release
+        run: cargo build --locked --release --target "$ROOKIECLIP_TARGET" --bin rookieclip-daemon
+
+      - name: Package and smoke-test the extracted binary
+        id: package
+        run: |
+          archive="$(python3 scripts/package-macos.py --target "$ROOKIECLIP_TARGET")"
+          (cd "$(dirname "$archive")" && shasum -a 256 -c "$(basename "$archive").sha256")
+          smoke="$(mktemp -d)"
+          trap 'rm -rf "$smoke"' EXIT
+          ditto -x -k "$archive" "$smoke"
+          "$smoke/rookieclip-daemon" --version
+          "$smoke/rookieclip-daemon" --help
+          ROOKIECLIP_DB_PATH="$smoke/history.sqlite3" "$smoke/rookieclip-daemon" --history
+          printf 'archive=%s\n' "$archive" >> "$GITHUB_OUTPUT"
+
+      - name: Upload portable ZIP
+        uses: actions/upload-artifact@v7
+        with:
+          name: rookieclip-macos-${{ matrix.arch }}-portable
+          path: |
+            ${{ steps.package.outputs.archive }}
+            ${{ steps.package.outputs.archive }}.sha256
+          if-no-files-found: error

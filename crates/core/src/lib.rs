@@ -14,7 +14,7 @@
 //! 4. Every external call has a timeout.
 //! 5. Pausing is an atomic flag, never a thread lifecycle operation.
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub mod clipboard;
 pub mod config;
 pub mod discovery;

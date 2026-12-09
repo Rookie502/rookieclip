@@ -4,6 +4,8 @@
 #[cfg(windows)]
 mod dpapi;
 mod files;
+#[cfg(target_os = "macos")]
+mod keychain;
 mod tls;
 
 use std::io::{self, Read, Write};
@@ -23,6 +25,8 @@ use crate::model::ClipboardContent;
 use crate::{Error, Result};
 
 pub use files::FileCache;
+#[cfg(target_os = "macos")]
+pub use keychain::load_identity;
 pub use tls::Identity;
 use tls::Protocol;
 

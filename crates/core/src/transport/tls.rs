@@ -50,7 +50,7 @@ pub struct Identity {
 }
 
 impl Identity {
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     pub(super) fn generate() -> Result<(Vec<u8>, Vec<u8>)> {
         let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).map_err(io::Error::other)?;
         let certificate = rcgen::CertificateParams::new(vec![PEER_NAME.into()])
@@ -59,7 +59,7 @@ impl Identity {
         Ok((certificate.der().to_vec(), key.serialize_der()))
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     pub(super) fn from_der(certificate: Vec<u8>, key: Vec<u8>) -> Result<Self> {
         let certificate = CertificateDer::from(certificate);
         let fingerprint = fingerprint(&certificate).map_err(io::Error::other)?;

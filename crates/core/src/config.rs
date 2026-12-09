@@ -10,6 +10,22 @@ use crate::image_clip::MAX_IMAGE_BYTES;
 /// The port is only reachable over Tailscale (or a user-pinned LAN address),
 /// never on the public internet.
 pub const DEFAULT_PORT: u16 = 47820;
+
+/// Resolves the port shared by pairing, presence checks, and clipboard sync.
+pub fn sync_port() -> crate::Result<u16> {
+    match std::env::var("ROOKIECLIP_SYNC_PORT") {
+        Err(std::env::VarError::NotPresent) => Ok(DEFAULT_PORT),
+        value => value
+            .ok()
+            .and_then(|value| value.parse::<u16>().ok())
+            .filter(|port| *port != 0)
+            .ok_or_else(|| {
+                std::io::Error::other("ROOKIECLIP_SYNC_PORT must be an integer from 1 to 65535")
+                    .into()
+            }),
+    }
+}
+
 pub const MIB: u64 = 1024 * 1024;
 pub const MAX_FILE_MIB: u32 = 2048;
 pub const UI_SCALE_OPTIONS: [u32; 5] = [80, 90, 100, 110, 125];

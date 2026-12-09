@@ -14,3 +14,5 @@ dotnet tool install --global vpk --version 1.2.161
 ```
 
 首版安装频道生成安装器和完整包。后续版本还会生成增量包。发布到同一个 GitHub Release 时保留对应的 `releases.win-preview.json`，以及它引用的完整包和增量包。打包脚本只生成本地产物。
+
+如需指定发行频道，打包时传入 `-Channel`。上一版增量基线默认从 Cargo 包声明的仓库下载，`-FetchPrevious` 可搭配 `-RepositoryUrl` 指定其他基线仓库。

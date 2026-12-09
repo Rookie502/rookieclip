@@ -57,6 +57,7 @@ fn sync_online(tailnet_online: bool, paired: bool, endpoint: SocketAddr) -> bool
 }
 
 fn discover(path: &Path) -> Result<Discovery> {
+    let port = rookieclip_core::config::sync_port()?;
     let labels = History::device_labels(path)?;
     let mut updates = Vec::new();
     let mut devices: BTreeMap<_, _> = History::read_paired_peers(path)?
@@ -109,7 +110,11 @@ fn discover(path: &Path) -> Result<Discovery> {
                             alias,
                             address: Some(address),
                             tailnet_online,
-                            online: sync_online(tailnet_online, paired, sync::endpoint(address)),
+                            online: sync_online(
+                                tailnet_online,
+                                paired,
+                                sync::endpoint(address, port),
+                            ),
                             paired,
                         },
                     );
@@ -633,7 +638,7 @@ impl Page {
                     .map(|peer| format!("最近从 {} 收到剪贴板", self.device_name(peer)))
                     .unwrap_or_else(|| "本次尚无接收记录".into());
                 (
-                    format!("正在监听  {address}:47820"),
+                    format!("正在监听  {address}"),
                     format!("{sent}\n{received}"),
                     "关闭同步",
                 )

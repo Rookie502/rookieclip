@@ -353,7 +353,7 @@ impl History {
         content: &ClipboardContent,
         origin: ClipOrigin,
     ) -> Result<()> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(files) = &content.files {
             let names = files
                 .paths()
@@ -362,7 +362,7 @@ impl History {
                 .map(|name| name.to_string_lossy())
                 .collect::<Vec<_>>()
                 .join("\n");
-            let paths = crate::clipboard::hdrop::encode(files);
+            let paths = encode_file_drop(files);
             return insert_capture(
                 &self.0,
                 &names,
@@ -375,9 +375,11 @@ impl History {
                 origin,
             );
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         if content.files.is_some() {
-            return Err(io::Error::other("file clipboard history requires Windows").into());
+            return Err(
+                io::Error::other("file clipboard history requires Windows or macOS").into(),
+            );
         }
         let Some(image) = &content.image else {
             return insert_capture(
@@ -656,17 +658,45 @@ impl History {
 enum Attachment {
     None,
     Image(ImageDimensions, u64),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Files {
         paths: Vec<u8>,
         count: u32,
     },
 }
 
+#[cfg(windows)]
+use crate::clipboard::hdrop::{decode as decode_file_drop, encode as encode_file_drop};
+
+#[cfg(target_os = "macos")]
+fn encode_file_drop(files: &crate::file_drop::FileDrop) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut encoded = Vec::new();
+    for path in files.paths() {
+        encoded.extend_from_slice(path.as_os_str().as_bytes());
+        encoded.push(0);
+    }
+    encoded
+}
+
+#[cfg(target_os = "macos")]
+fn decode_file_drop(encoded: &[u8]) -> Option<crate::file_drop::FileDrop> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let paths = encoded
+        .strip_suffix(&[0])?
+        .split(|byte| *byte == 0)
+        .map(|path| PathBuf::from(OsStr::from_bytes(path)))
+        .collect();
+    crate::file_drop::FileDrop::new(paths)
+}
+
 fn restore_file_drop(paths: &[u8], hash: [u8; 32], count: Option<u32>) -> Result<ClipboardContent> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
-        let files = crate::clipboard::hdrop::decode(paths)
+        let files = decode_file_drop(paths)
             .filter(|files| Some(files.paths().len() as u32) == count && files.hash() == hash)
             .ok_or_else(|| io::Error::other("invalid stored file clipboard entry"))?;
         for path in files.paths() {
@@ -681,10 +711,10 @@ fn restore_file_drop(paths: &[u8], hash: [u8; 32], count: Option<u32>) -> Result
         }
         Ok(ClipboardContent::file_drop(files))
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (paths, hash, count);
-        Err(io::Error::other("file clipboard history requires Windows").into())
+        Err(io::Error::other("file clipboard history requires Windows or macOS").into())
     }
 }
 
@@ -699,7 +729,7 @@ fn insert_capture(
     let (dimensions, file_paths, file_count, attachment_bytes) = match &attachment {
         Attachment::None => (None, None::<&[u8]>, None::<u32>, 0),
         Attachment::Image(dimensions, size) => (Some(*dimensions), None, None, *size),
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         Attachment::Files { paths, count } => (
             None,
             Some(paths.as_slice()),
@@ -1443,7 +1473,7 @@ mod tests {
         })
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn a_file_history_row_restores_both_roots_and_reports_a_missing_file() -> Result<()> {
         with_history_path(|path| {

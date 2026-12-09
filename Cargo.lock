@@ -3839,8 +3839,9 @@ dependencies = [
 
 [[package]]
 name = "rookieclip-core"
-version = "0.1.0-alpha.9"
+version = "0.1.0-beta.2"
 dependencies = [
+ "cc",
  "image",
  "rcgen",
  "ring",
@@ -3857,7 +3858,7 @@ dependencies = [
 
 [[package]]
 name = "rookieclip-daemon"
-version = "0.1.0-alpha.9"
+version = "0.1.0-beta.2"
 dependencies = [
  "embed-resource",
  "raw-window-handle",

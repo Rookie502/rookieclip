@@ -1,4 +1,4 @@
-//! Headless Windows clipboard capture and history commands.
+//! Clipboard capture, history commands, and the Windows desktop entry point.
 
 use std::env;
 use std::io::{self, Write};
@@ -11,12 +11,12 @@ use rookieclip_core::storage::History;
 
 #[cfg(windows)]
 mod desktop;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod sync;
 #[cfg(windows)]
 mod updates;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 enum CaptureEvent {
     Local(rookieclip_core::clipboard::Capture),
     Remote {
@@ -28,10 +28,10 @@ enum CaptureEvent {
     },
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 type SharedPreferences = std::sync::Arc<std::sync::RwLock<rookieclip_core::config::Preferences>>;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 struct RemoteWrite {
     content: rookieclip_core::model::ClipboardContent,
     epoch: u64,
@@ -40,7 +40,7 @@ struct RemoteWrite {
     sync_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 enum Writeback {
     History(i64),
     Remote(RemoteWrite),
@@ -79,9 +79,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             };
             desktop::run(history_path()?, mode.is_some(), launch)?;
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         (Some("--devices"), None, None) => sync::devices()?,
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         (Some("--pair-host" | "--pair-join"), Some(address), None) => {
             let address = address
                 .to_str()
@@ -102,10 +102,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .ok_or_else(|| io::Error::other("search keyword must be Unicode"))?;
             print_history(Some(keyword))?;
         }
-        (Some("--diagnose"), None, None) => diagnose(),
+        (Some("--diagnose"), None, None) => diagnose()?,
+        (Some("--version" | "-V"), None, None) => {
+            println!("rookieclip-daemon {}", env!("CARGO_PKG_VERSION"));
+        }
         (Some("--help" | "-h"), None, None) => {
-            println!("Usage: rookieclip-daemon [--history | --entries | --search <keyword> | --diagnose]");
+            println!("Usage: rookieclip-daemon [--history | --entries | --search <keyword> | --diagnose | --version]");
             println!("Tailscale: --devices, --pair-host <IPv4>, --pair-join <IPv4>, --sync");
+            #[cfg(windows)]
             println!("Windows desktop: --popup [--sync] opens the quick panel, --ui [--sync] opens history, --panel [--sync] starts in the tray.");
             println!(
                 "While capturing, enter pause, resume, or writeback <id> in the daemon terminal."
@@ -120,11 +124,17 @@ fn history_path() -> io::Result<PathBuf> {
     if let Some(path) = env::var_os("ROOKIECLIP_DB_PATH").filter(|value| !value.is_empty()) {
         return Ok(path.into());
     }
-    let app_data = env::var_os("LOCALAPPDATA")
+    #[cfg(target_os = "macos")]
+    let (base, directory) = ("HOME", "Library/Application Support/RookieClip");
+    #[cfg(not(target_os = "macos"))]
+    let (base, directory) = ("LOCALAPPDATA", "RookieClip");
+    let app_data = env::var_os(base)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| io::Error::other("LOCALAPPDATA is unavailable; set ROOKIECLIP_DB_PATH"))?;
+        .ok_or_else(|| {
+            io::Error::other(format!("{base} is unavailable; set ROOKIECLIP_DB_PATH"))
+        })?;
     Ok(PathBuf::from(app_data)
-        .join("RookieClip")
+        .join(directory)
         .join("history.sqlite3"))
 }
 
@@ -150,14 +160,14 @@ fn print_json_lines<T: serde::Serialize>(
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn capture(networked: bool) -> rookieclip_core::Result<()> {
     let path = history_path()?;
     let preferences = std::sync::Arc::new(std::sync::RwLock::new(History::preferences(&path)?));
     capture_session(path, networked, preferences, None)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn capture_session(
     path: PathBuf,
     networked: bool,
@@ -394,7 +404,7 @@ fn capture_session(
         .map_err(|_| io::Error::other("clipboard reader panicked"))?
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn permits_history(
     pref: &rookieclip_core::config::Preferences,
     content: &rookieclip_core::model::ClipboardContent,
@@ -414,7 +424,7 @@ fn permits_history(
     true
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn sync_payload(
     content: rookieclip_core::model::ClipboardContent,
 ) -> Option<([u8; 32], rookieclip_core::transport::ClipboardPayload)> {
@@ -439,7 +449,7 @@ fn sync_payload(
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {
     use super::*;
     use rookieclip_core::model::{text_hash, ClipboardContent};
@@ -456,7 +466,7 @@ mod tests {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn commands(
     control: &rookieclip_core::clipboard::CaptureControl,
     writebacks: std::sync::mpsc::SyncSender<Writeback>,
@@ -496,7 +506,7 @@ fn commands(
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn write_history_entries(
     path: &std::path::Path,
     requests: std::sync::mpsc::Receiver<Writeback>,
@@ -568,24 +578,24 @@ fn write_history_entries(
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn prune_history(history: &mut History, settings: &Settings) {
     if let Err(err) = history.prune(settings) {
         tracing::warn!(error = %err, "could not prune clipboard history");
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn capture(_: bool) -> rookieclip_core::Result<()> {
-    Err(io::Error::other("clipboard capture requires Windows").into())
+    Err(io::Error::other("clipboard capture requires Windows or macOS").into())
 }
 
-fn diagnose() {
+fn diagnose() -> rookieclip_core::Result<()> {
     let settings = Settings::default();
 
     tracing::info!(
         "rookieclip diagnostics (port={}, history_entries={}, max_image_bytes={})",
-        settings.listen_port,
+        rookieclip_core::config::sync_port()?,
         settings.max_history_entries,
         settings.max_image_bytes
     );
@@ -603,4 +613,5 @@ fn diagnose() {
             tracing::warn!("tailscale unavailable, manual routes only: {err}");
         }
     }
+    Ok(())
 }

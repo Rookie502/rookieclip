@@ -14,8 +14,8 @@ use sha2::{Digest, Sha256};
 use crate::Result;
 
 pub const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
-const MAX_PIXELS: u64 = 16 * 1024 * 1024;
-const MAX_DIMENSION: u32 = 16_384;
+pub(crate) const MAX_PIXELS: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_DIMENSION: u32 = 16_384;
 const MAX_DIB_BYTES: usize = MAX_PIXELS as usize * 4 + 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

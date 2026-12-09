@@ -1,30 +1,28 @@
-//! Windows clipboard capture. The listener, reader and storage run on
-//! separate threads.
+//! Clipboard formats and capture control shared across the desktop platforms.
 
+#[cfg(windows)]
 pub(crate) mod hdrop;
+#[cfg(windows)]
 mod html;
+#[cfg(windows)]
 mod listener;
+#[cfg_attr(windows, path = "windows.rs")]
+#[cfg_attr(target_os = "macos", path = "macos.rs")]
+mod platform;
+#[cfg(windows)]
 mod reader;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
-use std::time::{Duration, Instant};
-
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
-};
 
 use crate::model::ClipboardContent;
 use crate::Result;
 
-const QUIET_PERIOD: Duration = Duration::from_millis(150);
-const MAX_DEBOUNCE: Duration = Duration::from_millis(300);
+#[cfg(windows)]
+use platform::message_window;
 
 /// Atomic pause state and resume fence. The low word is the generation (odd
-/// while paused). The high word is the Windows sequence observed on resume.
+/// while paused). The high word is the clipboard sequence observed on resume.
 #[derive(Default)]
 pub struct CaptureControl(AtomicU64);
 
@@ -37,7 +35,7 @@ impl CaptureControl {
         let mut state = self.0.load(Ordering::Acquire);
         while state & 1 != 0 {
             let generation = u64::from((state as u32).wrapping_add(1));
-            let resumed = (u64::from(reader::sequence()) << 32) | generation;
+            let resumed = (u64::from(sequence()) << 32) | generation;
             match self
                 .0
                 .compare_exchange(state, resumed, Ordering::AcqRel, Ordering::Acquire)
@@ -91,12 +89,10 @@ pub fn writeback_if(
     sequence: u64,
     permitted: impl FnOnce() -> bool,
 ) -> Result<Option<u32>> {
-    reader::write(content, source, sequence, permitted)
+    platform::write(content, source, sequence, permitted)
 }
 
-pub fn sequence() -> u32 {
-    reader::sequence()
-}
+pub use platform::{sequence, watch};
 
 /// Applies received content only if capture is still active and the clipboard
 /// hasn't changed while waiting for the write lock or the local-copy grace period.
@@ -108,96 +104,8 @@ pub fn apply_remote(
     epoch: u64,
     expected_sequence: u32,
 ) -> Result<bool> {
-    Ok(reader::write(content, source, write_sequence, || {
-        control.is_current(epoch) && reader::sequence() == expected_sequence
+    Ok(platform::write(content, source, write_sequence, || {
+        control.is_current(epoch) && sequence() == expected_sequence
     })?
     .is_some())
-}
-
-fn message_window() -> Result<HWND> {
-    // The predefined window procedure is sufficient for a message-only window.
-    Ok(unsafe {
-        CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            w!("STATIC"),
-            PCWSTR::null(),
-            WINDOW_STYLE(0),
-            0,
-            0,
-            0,
-            0,
-            Some(HWND_MESSAGE),
-            None,
-            None,
-            None,
-        )?
-    })
-}
-
-/// Runs the clipboard reader and forwards captures to the storage worker.
-pub fn watch<T>(
-    output: SyncSender<T>,
-    control: &CaptureControl,
-    source: &[u8; 32],
-    event: impl Fn(Capture) -> T,
-) -> Result<()> {
-    let _ole = reader::Ole::initialize()?;
-    let formats = reader::Formats::register()?;
-    // A pending notification already means that the entire clipboard is dirty.
-    let (dirty, updates) = mpsc::sync_channel(1);
-    let listener = listener::Listener::start(dirty)?;
-    tracing::info!("watching for Windows clipboard text, HTML, images and files");
-
-    while let Ok(mut notice) = updates.recv() {
-        let end = Instant::now() + MAX_DEBOUNCE;
-        loop {
-            let wait = end
-                .saturating_duration_since(Instant::now())
-                .min(QUIET_PERIOD);
-            match updates.recv_timeout(wait) {
-                Ok(latest) => {
-                    notice = latest;
-                    if Instant::now() >= end {
-                        break;
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => break,
-                Err(RecvTimeoutError::Disconnected) => return listener.join(),
-            }
-        }
-
-        let state = control.0.load(Ordering::Acquire);
-        if state & 1 != 0 || reader::sequence() == (state >> 32) as u32 {
-            continue;
-        }
-        let before = reader::sequence();
-        let owner = listener::clipboard_owner_pid();
-        match reader::read(&formats, source) {
-            Ok(Some(content)) => {
-                let application = if reader::sequence() == before {
-                    owner
-                        .or_else(|| notice.foreground_if_current(before))
-                        .and_then(listener::process_path)
-                } else {
-                    None
-                };
-                let capture = Capture {
-                    state,
-                    content,
-                    application,
-                };
-                if !control.accepts(&capture) {
-                    continue;
-                }
-                match output.try_send(event(capture)) {
-                    Ok(()) => {}
-                    Err(TrySendError::Full(_)) => tracing::warn!("clipboard history queue is full"),
-                    Err(TrySendError::Disconnected(_)) => return Ok(()),
-                }
-            }
-            Ok(None) => {}
-            Err(err) => tracing::warn!(error = %err, "could not read clipboard"),
-        }
-    }
-    listener.join()
 }

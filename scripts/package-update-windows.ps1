@@ -6,6 +6,9 @@ param(
     [Parameter(Mandatory)]
     [string] $OutputDirectory,
     [string] $Vpk = 'vpk',
+    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]*$')]
+    [string] $Channel = 'win-preview',
+    [string] $RepositoryUrl,
     [switch] $FetchPrevious
 )
 
@@ -21,9 +24,14 @@ if ((Get-FileHash -LiteralPath $archive.FullName).Hash -ne $expected) {
     throw 'Portable archive checksum mismatch.'
 }
 $output = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
-$channel = 'win-preview'
 if ($FetchPrevious) {
-    & $Vpk --skip-updates download github --repoUrl https://github.com/Rookie502/rookieclip --pre --channel $channel -o $output
+    if (-not $RepositoryUrl) {
+        $metadata = cargo metadata --manifest-path (Join-Path $repo 'Cargo.toml') --format-version 1 --no-deps --locked
+        if ($LASTEXITCODE -ne 0) { throw 'Could not read the update repository from Cargo.' }
+        $RepositoryUrl = (($metadata | ConvertFrom-Json).packages | Where-Object name -eq 'rookieclip-daemon').repository
+        if (-not $RepositoryUrl) { throw 'Set the Cargo package repository or pass -RepositoryUrl.' }
+    }
+    & $Vpk --skip-updates download github --repoUrl $RepositoryUrl --pre --channel $Channel -o $output
     if ($LASTEXITCODE -ne 0) { throw 'Could not load the previous update release.' }
 }
 
@@ -32,7 +40,7 @@ try {
     Expand-Archive -LiteralPath $archive.FullName -DestinationPath $stage
     $notes = Join-Path $stage 'RELEASE-NOTES.md'
     $notesArg = if (Test-Path -LiteralPath $notes -PathType Leaf) { @('--releaseNotes', $notes) } else { @() }
-    & $Vpk --skip-updates pack -u RookieClip.Program -v $version -p $stage -e RookieClip.exe -o $output --runtime win-x64 --channel $channel --packTitle RookieClip --noPortable --icon (Join-Path $repo 'crates/daemon/resources/rookieclip.ico') @notesArg
+    & $Vpk --skip-updates pack -u RookieClip.Program -v $version -p $stage -e RookieClip.exe -o $output --runtime win-x64 --channel $Channel --packTitle RookieClip --noPortable --icon (Join-Path $repo 'crates/daemon/resources/rookieclip.ico') @notesArg
     if ($LASTEXITCODE -ne 0) { throw 'Velopack packaging failed.' }
 } finally {
     foreach ($file in 'rookieclip-daemon.exe', 'RookieClip.exe', 'LICENSE', 'README.md', 'RELEASE-NOTES.md', 'THIRD-PARTY-NOTICES.txt') {

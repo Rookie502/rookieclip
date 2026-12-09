@@ -7,7 +7,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use rookieclip_core::clipboard::{self, CaptureControl};
-use rookieclip_core::config::DEFAULT_PORT;
+use rookieclip_core::config::sync_port;
 use rookieclip_core::discovery::tailscale::{self, Peer, Status};
 use rookieclip_core::storage::{History, PairedPeer};
 use rookieclip_core::transport::{
@@ -19,6 +19,7 @@ use super::{CaptureEvent, SharedPreferences};
 
 pub(super) fn describe(error: &rookieclip_core::Error) -> String {
     match error {
+        #[cfg(windows)]
         rookieclip_core::Error::TailscaleAccessDenied => {
             "当前进程无法读取 Tailscale。请退出 RookieClip，再从管理员 PowerShell 启动。".into()
         }
@@ -78,6 +79,7 @@ pub(super) fn pair_device(
     cancelled: impl Fn() -> bool,
     confirm: impl FnOnce(&str) -> Result<bool>,
 ) -> Result<Peer> {
+    let port = sync_port()?;
     let status = tailscale::read_status()?;
     let local = status.local_address()?;
     let peer = online(&status)
@@ -90,12 +92,14 @@ pub(super) fn pair_device(
     let identity = transport::load_identity(&history)?;
     let fingerprint = match role {
         PairRole::Host => {
-            let listener = bind(local)?;
+            let listener = bind(local, port)?;
             let code = transport::pairing_code()?;
             invite(&peer, &code)?;
             transport::pair_host_until(listener, address, &identity, &code, &cancelled, confirm)?
         }
-        PairRole::Join(code) => transport::pair_join(endpoint(address), &identity, &code, confirm)?,
+        PairRole::Join(code) => {
+            transport::pair_join(endpoint(address, port), &identity, &code, confirm)?
+        }
     };
     if cancelled() {
         return Err(io::Error::new(io::ErrorKind::Interrupted, "pairing cancelled").into());
@@ -133,26 +137,23 @@ pub(super) fn online(status: &Status) -> Vec<Peer> {
         .collect()
 }
 
-pub(super) fn endpoint(address: Ipv4Addr) -> SocketAddr {
-    (address, DEFAULT_PORT).into()
+pub(super) fn endpoint(address: Ipv4Addr, port: u16) -> SocketAddr {
+    (address, port).into()
 }
 
-fn bind(address: Ipv4Addr) -> Result<TcpListener> {
-    TcpListener::bind(endpoint(address)).map_err(|err| {
-        io::Error::new(
-            err.kind(),
-            format!("监听 {} 失败：{err}", endpoint(address)),
-        )
-        .into()
-    })
+fn bind(address: Ipv4Addr, port: u16) -> Result<TcpListener> {
+    let endpoint = endpoint(address, port);
+    TcpListener::bind(endpoint)
+        .map_err(|err| io::Error::new(err.kind(), format!("监听 {endpoint} 失败：{err}")).into())
 }
 
 #[derive(Clone, Default)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(super) enum State {
     #[default]
     Off,
     Starting,
-    Running(Ipv4Addr, Arc<Mutex<Activity>>),
+    Running(SocketAddr, Arc<Mutex<Activity>>),
     Failed(String),
 }
 
@@ -197,6 +198,7 @@ pub(super) fn start(
     events: mpsc::SyncSender<CaptureEvent>,
     preferences: SharedPreferences,
 ) -> Result<Session> {
+    let port = sync_port()?;
     let status = tailscale::read_status()?;
     let local = status.local_address()?;
     let peers = history.paired_peers()?;
@@ -212,7 +214,7 @@ pub(super) fn start(
         }
     }
     let identity = transport::load_identity(history)?;
-    let listener = bind(local)?;
+    let listener = bind(local, port)?;
     listener.set_nonblocking(true)?;
     let cache = FileCache::for_database(history_path)?;
     let receiver = ClipboardReceiver::new(
@@ -303,7 +305,7 @@ pub(super) fn start(
         })?;
     let session = Session {
         outbound,
-        state: State::Running(local, activity),
+        state: State::Running(endpoint(local, port), activity),
         active,
         accepting: Some(accepting),
         incoming,
@@ -346,7 +348,7 @@ pub(super) fn start(
                         }
                         TransferLimits::from(&*pref)
                     };
-                    match transport::send_clipboard_with_limits(endpoint(route.ipv4), &identity, peer.fingerprint, &payload, limits) {
+                    match transport::send_clipboard_with_limits(endpoint(route.ipv4, port), &identity, peer.fingerprint, &payload, limits) {
                         Ok(()) => {
                             send_activity.lock().unwrap().sent = Some((peer.node_id.clone(), "已送达".into()));
                             tracing::info!(peer = %route.host_name, kind, "sent clipboard content");
@@ -360,6 +362,6 @@ pub(super) fn start(
             }
         }
     })?;
-    tracing::info!(address = %local, port = DEFAULT_PORT, "Tailscale clipboard sync listening");
+    tracing::info!(address = %local, port, "Tailscale clipboard sync listening");
     Ok(session)
 }

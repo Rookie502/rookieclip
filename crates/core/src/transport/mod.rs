@@ -495,7 +495,7 @@ mod tests {
         let initial = PortablePreferences::from(&Preferences::default());
         let replacement = PortablePreferences::from(&Preferences {
             accent_rgb: 0x255eb0,
-            tray_click_action: TrayClickAction::History,
+            tray_click_action: TrayClickAction::CopyLatest,
             ..Preferences::default()
         });
         let stored = std::sync::Mutex::new(initial);

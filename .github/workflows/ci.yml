@@ -83,7 +83,21 @@ jobs:
         run: cargo build --workspace --release --locked --target x86_64-pc-windows-msvc
 
       - name: Exercise the Windows desktop in an isolated profile
-        run: python scripts/measure-windows-ui.py target/x86_64-pc-windows-msvc/release/rookieclip-daemon.exe target/windows-desktop-smoke/results.json --private-desktop --repetitions 2 --idle-seconds 1 --exercise-slint
+        shell: pwsh
+        run: |
+          $exe = 'target/x86_64-pc-windows-msvc/release/rookieclip-daemon.exe'
+          $result = 'target/windows-desktop-smoke/results.json'
+          python scripts/measure-windows-ui.py $exe $result --private-desktop --repetitions 2 --idle-seconds 1 --exercise-slint --exercise-tray-copy
+          if ($LASTEXITCODE -ne 0) { throw 'Windows desktop smoke test failed' }
+          if (-not (Get-Content -Raw $result | ConvertFrom-Json).tray_copy_latest_verified) {
+            $result = 'target/windows-desktop-smoke/tray/results.json'
+            python scripts/measure-windows-ui.py $exe $result --repetitions 1 --idle-seconds 1 --exercise-tray-copy
+            if ($LASTEXITCODE -ne 0) { throw 'Windows shell tray copy test failed' }
+            if (-not (Get-Content -Raw $result | ConvertFrom-Json).tray_copy_latest_verified) {
+              throw 'Windows shell did not expose the tray icon to the copy test'
+            }
+          }
+          Write-Host 'Tray click copied the newest entry without opening a window.'
 
       - name: Package Windows x64 portable ZIP
         id: windows-portable

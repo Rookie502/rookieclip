@@ -11,6 +11,7 @@ use super::macos as native;
 pub(in crate::desktop) struct WindowHandle(pub(in crate::desktop) *mut c_void);
 
 pub(in crate::desktop) const PLATFORM_NAME: &str = "macOS";
+pub(in crate::desktop) const TRAY_CLICK_DESCRIPTION: &str = "macOS 菜单栏图标";
 pub(in crate::desktop) const HOTKEY_EXAMPLE: &str = "例如 Option+Shift+V";
 pub(in crate::desktop) const IGNORED_APPS_EXAMPLE: &str =
     "填写应用名称，以逗号分隔，例如 Safari.app";

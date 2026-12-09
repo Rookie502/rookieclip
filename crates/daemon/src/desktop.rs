@@ -313,6 +313,7 @@ enum WriteTarget {
 
 enum Work {
     Recent,
+    CopyLatest(u32),
     Search {
         pane: usize,
         generation: u64,
@@ -340,6 +341,7 @@ enum Event {
     Managed(Result<(), String>),
 }
 
+#[derive(Debug)]
 enum WriteError {
     Empty,
     Superseded,
@@ -371,19 +373,24 @@ fn write_entry(path: &Path, target: WriteTarget, sequence: u64) -> Result<u32, W
         WriteTarget::Latest {
             clipboard_sequence,
             cancelled,
-        } => {
-            let permitted = || {
-                !cancelled.load(Ordering::Acquire) && clipboard::sequence() == clipboard_sequence
-            };
-            if !permitted() {
-                return Err(WriteError::Superseded);
-            }
-            let entry = History::latest_entry(path)?.ok_or(WriteError::Empty)?;
-            let source = History::read_local_source(path)?;
-            clipboard::writeback_if(&entry.content, &source, sequence, permitted)?
-                .ok_or(WriteError::Superseded)
-        }
+        } => write_latest(path, sequence, || {
+            !cancelled.load(Ordering::Acquire) && clipboard::sequence() == clipboard_sequence
+        }),
     }
+}
+
+fn write_latest(
+    path: &Path,
+    sequence: u64,
+    permitted: impl Fn() -> bool,
+) -> Result<u32, WriteError> {
+    if !permitted() {
+        return Err(WriteError::Superseded);
+    }
+    let entry = History::latest_entry(path)?.ok_or(WriteError::Empty)?;
+    let source = History::read_local_source(path)?;
+    clipboard::writeback_if(&entry.content, &source, sequence, permitted)?
+        .ok_or(WriteError::Superseded)
 }
 
 fn worker(
@@ -396,6 +403,18 @@ fn worker(
     for job in work {
         let history_limit = preferences.read().unwrap().history_entries.min(2500);
         let event = match job {
+            Work::CopyLatest(clipboard_sequence) => {
+                sequence = sequence.wrapping_add(1);
+                match write_latest(path, sequence, || {
+                    clipboard::sequence() == clipboard_sequence
+                }) {
+                    Ok(_) => tracing::info!("copied latest history entry from status icon"),
+                    Err(error) => {
+                        tracing::debug!(?error, "status icon copy did not write to the clipboard")
+                    }
+                }
+                continue;
+            }
             Work::Manage(action) => Event::Managed(
                 History::open(path)
                     .and_then(|h| h.apply_history_action(action))
@@ -720,6 +739,15 @@ impl Desktop {
             TrayClickAction::QuickPanel => self.toggle_tray_panel(),
             TrayClickAction::History => self.open_history(),
             TrayClickAction::TogglePrivate => self.preferences.toggle_private(),
+            TrayClickAction::CopyLatest => {
+                if self
+                    .jobs
+                    .try_send(Work::CopyLatest(clipboard::sequence()))
+                    .is_err()
+                {
+                    tracing::debug!("history worker unavailable for status icon copy");
+                }
+            }
         }
     }
 

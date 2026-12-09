@@ -32,6 +32,7 @@ pub(super) const QUICK_WHEEL: u32 = WM_APP + 32;
 
 pub(super) type WindowHandle = HWND;
 pub(super) const PLATFORM_NAME: &str = "Windows";
+pub(super) const TRAY_CLICK_DESCRIPTION: &str = "Windows 托盘图标";
 pub(super) const HOTKEY_EXAMPLE: &str = "例如 Alt+Shift+V";
 pub(super) const IGNORED_APPS_EXAMPLE: &str = "填写进程文件名，以逗号分隔，例如 example.exe";
 pub(super) const QUICK_HINT: &str = "↑ ↓ 选择   Enter 粘贴   Ctrl+Enter 复制";

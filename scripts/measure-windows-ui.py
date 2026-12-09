@@ -63,6 +63,11 @@ dib_section = api(gdi, "CreateDIBSection", win.HBITMAP, win.HDC, ctypes.c_void_p
 select_object = api(gdi, "SelectObject", win.HGDIOBJ, win.HDC, win.HGDIOBJ)
 delete_object = api(gdi, "DeleteObject", win.BOOL, win.HGDIOBJ)
 print_window = api(user, "PrintWindow", win.BOOL, win.HWND, win.HDC, win.UINT)
+open_clipboard = api(user, "OpenClipboard", win.BOOL, win.HWND)
+close_clipboard = api(user, "CloseClipboard", win.BOOL)
+get_clipboard_data = api(user, "GetClipboardData", win.HANDLE, win.UINT)
+global_lock = api(kernel, "GlobalLock", ctypes.c_void_p, win.HANDLE)
+global_unlock = api(kernel, "GlobalUnlock", win.BOOL, win.HANDLE)
 
 WM_CLOSE = 0x0010
 WM_HOTKEY = 0x0312
@@ -183,6 +188,39 @@ def profile_value(database, key):
     with closing(sqlite3.connect(database, timeout=0.1)) as connection:
         row = connection.execute("SELECT json FROM preferences WHERE id = 1").fetchone()
         return json.loads(row[0]).get(key) if row else None
+
+
+def clipboard_text():
+    if not open_clipboard(None):
+        return None
+    try:
+        data = get_clipboard_data(13)  # CF_UNICODETEXT
+        address = global_lock(data) if data else None
+        if not address:
+            return None
+        try:
+            return ctypes.wstring_at(address)
+        finally:
+            global_unlock(data)
+    finally:
+        close_clipboard()
+
+
+def prepare_tray_copy(database):
+    newest = f"RookieClip tray copy {uuid.uuid4().hex}"
+    now = time.time_ns() // 1_000_000
+    with closing(sqlite3.connect(database)) as connection, connection:
+        row = connection.execute("SELECT json FROM preferences WHERE id = 1").fetchone()
+        preferences = json.loads(row[0])
+        preferences.update(tray_click_action="copy_latest", private_mode=True)
+        connection.execute("UPDATE preferences SET json = ? WHERE id = 1", (json.dumps(preferences),))
+        for text, created_at, pinned in [(f"Older {newest}", now - 1000, True), (newest, now, False)]:
+            raw = text.encode("utf-8")
+            connection.execute(
+                "INSERT INTO clips (text, hash, size, created_at, pinned) VALUES (?, ?, ?, ?, ?)",
+                (text, sha256(raw).digest(), len(raw), created_at, pinned),
+            )
+    return newest
 
 
 def measure_search(executable, database, env, count):
@@ -320,7 +358,7 @@ def exercise_setting(window, database, process, directory):
 
 
 def measure(executable, repetitions, idle_seconds, directory, private_desktop, exercise,
-            search_rows, gpu):
+            search_rows, gpu, exercise_tray_copy):
     name = "RookieClipBench-" + uuid.uuid4().hex if private_desktop else None
     desktop = (create_desktop(name, None, None, 0, 0x000F01FF, None)
                if private_desktop else thread_desktop(thread_id()))
@@ -490,6 +528,20 @@ def measure(executable, repetitions, idle_seconds, directory, private_desktop, e
                     restarted.wait(timeout=5)
                 finally:
                     restarted.close()
+                if exercise_tray_copy and result["tray_toggle_verified"]:
+                    latest = prepare_tray_copy(database)
+                    background = launch("--panel")
+                    try:
+                        shell = until(lambda: find_shell(background), background)
+                        send(shell, WM_APP + 27, 1, 0x0202)
+                        until(lambda: clipboard_text() == latest, background)
+                        if any(visible(hwnd) for hwnd in windows_on(desktop, background)):
+                            raise AssertionError("status icon copy opened a visible window")
+                        result["tray_copy_latest_verified"] = True
+                        send(shell, WM_CLOSE, 1)
+                        background.wait(timeout=5)
+                    finally:
+                        background.close()
         finally:
             process.close()
             if private_desktop:
@@ -506,6 +558,8 @@ def main():
     parser.add_argument("--private-desktop", action="store_true")
     parser.add_argument("--exercise-slint", action="store_true",
                         help="also verify resizing, saving settings and closing a visible panel with the hotkey")
+    parser.add_argument("--exercise-tray-copy", action="store_true",
+                        help="also verify background copy using the current desktop clipboard")
     parser.add_argument("--search-rows", type=int, default=0,
                         help="measure Chinese CLI search with this many synthetic rows")
     parser.add_argument("--gpu", action="store_true",
@@ -519,8 +573,9 @@ def main():
     set_dpi_context = api(user, "SetProcessDpiAwarenessContext", win.BOOL, win.HANDLE)
     set_dpi_context(ctypes.c_void_p(-4))
     result = measure(args.executable.resolve(strict=True), args.repetitions, args.idle_seconds,
-                     args.output.parent.resolve(), args.private_desktop, args.exercise_slint,
-                     args.search_rows, args.gpu)
+                     args.output.parent.resolve(), args.private_desktop,
+                     args.exercise_slint or args.exercise_tray_copy,
+                     args.search_rows, args.gpu, args.exercise_tray_copy)
     args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(args.output)
 

@@ -97,7 +97,7 @@ const SPECS: &[Spec] = &[
         TrayClick,
         GENERAL,
         "状态栏图标单击动作",
-        "Windows 托盘或 macOS 菜单栏图标",
+        platform::TRAY_CLICK_DESCRIPTION,
         Input::TrayClick,
     ),
     Spec(
@@ -285,10 +285,11 @@ const ACCENTS: [(&str, u32); 6] = [
     ("赤陶", 0xa34c28),
     ("岩灰", 0x4d5f72),
 ];
-const TRAY_ACTIONS: [(&str, TrayClickAction); 3] = [
+const TRAY_ACTIONS: [(&str, TrayClickAction); 4] = [
     ("快捷面板", TrayClickAction::QuickPanel),
     ("主窗口", TrayClickAction::History),
     ("切换隐身模式", TrayClickAction::TogglePrivate),
+    ("只复制最新一条", TrayClickAction::CopyLatest),
 ];
 
 enum Job {
@@ -687,6 +688,7 @@ impl Page {
                         section: section as i32,
                         label: label.into(),
                         description: description.into(),
+                        wide_editor: matches!(input, Input::TrayClick),
                         value,
                         choice: choice as i32,
                         editor: match input {

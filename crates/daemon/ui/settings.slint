@@ -7,6 +7,7 @@ export struct SettingRow {
     label: string,
     description: string,
     editor: int,
+    wide-editor: bool,
     value: string,
     choices: [string],
     choice: int,
@@ -54,7 +55,7 @@ component PreferenceRow inherits VerticalLayout {
             Note { text: root.field.description; }
         }
         VerticalLayout {
-            width: 31 * Theme.unit;
+            width: (root.field.wide-editor ? 38 : 31) * Theme.unit;
             alignment: center;
             if root.field.editor == 0 : ActionButton {
                 label: root.field.value == "true" ? "已开启" : "已关闭";

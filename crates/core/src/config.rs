@@ -46,6 +46,7 @@ pub enum TrayClickAction {
     QuickPanel,
     History,
     TogglePrivate,
+    CopyLatest,
 }
 
 /// Preferences persisted on this device. Limits are validated before they reach
@@ -429,7 +430,7 @@ mod tests {
         let remote = Preferences {
             accent_rgb: 0x255eb0,
             ui_scale_percent: 110,
-            tray_click_action: TrayClickAction::TogglePrivate,
+            tray_click_action: TrayClickAction::CopyLatest,
             ..Preferences::default()
         };
         let shared = PortablePreferences::from(&remote);

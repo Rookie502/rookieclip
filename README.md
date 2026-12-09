@@ -49,15 +49,17 @@ rookieclip/
 
 双机同步需要两台设备已登录同一 Tailscale 网络，并完成 RookieClip 配对。具体命令见下文。便携预览版手动启动，本机历史和文件缓存使用用户数据目录。
 
-## 运行 macOS 便携版
+## 安装和运行 macOS 版
 
-在 [GitHub Releases](https://github.com/Rookie502/rookieclip/releases) 下载便携包。Apple 芯片选择 `arm64`，Intel 芯片选择 `x86_64`。解压后在终端进入该目录，运行采集程序。
+在 [GitHub Releases](https://github.com/Rookie502/rookieclip/releases) 下载 `.pkg` 安装包或便携 ZIP。Apple 芯片选择 `arm64`，Intel 芯片选择 `x86_64`。安装完成后打开终端并运行 `rookieclip-daemon`。使用便携版时，在解压后的目录运行以下命令。
 
 ```sh
 ./rookieclip-daemon
 ```
 
-macOS 首版通过终端提供采集、历史查询、写回和 Tailscale 同步。历史窗口、托盘和快捷面板目前由 Windows 桌面版提供。在另一个终端运行 `./rookieclip-daemon --history` 可查询记录。历史默认位于 `~/Library/Application Support/RookieClip/history.sqlite3`，TLS 私钥存放在登录钥匙串。双机同步使用下文的配对命令。
+macOS 预发行安装包未签名、未公证。确认安装包来自官方 Release 并校验 SHA-256 后，双击该 `.pkg`。如果 macOS 提示无法验证开发者，打开「系统设置 → 隐私与安全性」，在「安全性」区域找到该安装包，点「仍要打开」，再确认。这个例外只针对该安装包。 [Apple 支持](https://support.apple.com/zh-cn/102445)
+
+macOS 首版通过终端提供采集、历史查询、写回和 Tailscale 同步。历史窗口、托盘和快捷面板目前由 Windows 桌面版提供。在另一个终端运行 `rookieclip-daemon --history` 可查询记录。历史默认位于 `~/Library/Application Support/RookieClip/history.sqlite3`，TLS 私钥存放在登录钥匙串。双机同步使用下文的配对命令。
 
 ## 构建
 
@@ -69,7 +71,7 @@ cargo test --workspace --locked
 cargo run -p rookieclip-daemon --locked -- --popup
 ```
 
-GitHub CI 运行格式检查、Windows Clippy 和测试，以及 Linux 核心库测试。Windows x64、macOS arm64 和 macOS x86_64 各生成便携 ZIP 及 SHA-256 校验文件。
+GitHub CI 运行格式检查、Windows Clippy 和测试，以及 Linux 核心库测试。Windows x64、macOS arm64 和 macOS x86_64 各生成便携 ZIP 和 SHA-256 校验文件。两个 macOS 构建还会生成 `.pkg` 并执行安装测试。
 
 ```powershell
 cargo build --workspace --release --locked --target x86_64-pc-windows-msvc
@@ -78,15 +80,15 @@ cargo build --workspace --release --locked --target x86_64-pc-windows-msvc
 
 Windows 安装包和增量更新的构建步骤见 [Windows 安装和更新](docs/windows-updates.md)。
 
-在 macOS 安装 Xcode Command Line Tools、Rust 和 Python 3.11 或更新版本后，可以本地构建当前架构的便携包。
+在 macOS 安装 Xcode Command Line Tools、Rust 和 Python 3.11 或更新版本后，可以本地构建当前架构的便携包和安装包。
 
 ```sh
 target="$(rustc -vV | sed -n 's/^host: //p')"
 cargo build --locked --release --target "$target" --bin rookieclip-daemon
-python3 scripts/package-macos.py --target "$target"
+python3 scripts/package-macos.py --target "$target" --installer
 ```
 
-脚本从 Cargo 读取版本和构建目录，默认把包放在该目录的 `dist` 下。可用 `--executable` 和 `--output-directory` 分别指定二进制及输出目录。
+脚本从 Cargo 读取版本和构建目录，默认把包放在该目录的 `dist` 下。可用 `--executable` 和 `--output-directory` 分别指定二进制及输出目录。安装包默认安装到 `/usr/local`，可在打包时用 `--install-prefix` 覆盖。
 
 Slint Viewer 可直接打开源码、热重载或输出实际渲染的 PNG。预览脚本、MCP 交互验证与 Windows 基准命令见 [Slint 开发说明](docs/slint-ui.md)。
 

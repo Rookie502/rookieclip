@@ -156,6 +156,7 @@ jobs:
             target: x86_64-apple-darwin
     env:
       ROOKIECLIP_TARGET: ${{ matrix.target }}
+      ROOKIECLIP_INSTALL_PREFIX: ${{ vars.ROOKIECLIP_MACOS_INSTALL_PREFIX || '/usr/local' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -176,18 +177,24 @@ jobs:
       - name: Build release
         run: cargo build --locked --release --target "$ROOKIECLIP_TARGET" --bin rookieclip-daemon
 
-      - name: Package and smoke-test the extracted binary
+      - name: Package and smoke-test the ZIP and installer
         id: package
         run: |
-          archive="$(python3 scripts/package-macos.py --target "$ROOKIECLIP_TARGET")"
-          (cd "$(dirname "$archive")" && shasum -a 256 -c "$(basename "$archive").sha256")
+          archive="$(python3 scripts/package-macos.py --target "$ROOKIECLIP_TARGET" --installer --install-prefix "$ROOKIECLIP_INSTALL_PREFIX")"
+          package="${archive%.zip}.pkg"
+          (cd "$(dirname "$archive")" &&
+            shasum -a 256 -c "$(basename "$archive").sha256" "$(basename "$package").sha256")
           smoke="$(mktemp -d)"
           trap 'rm -rf "$smoke"' EXIT
           ditto -x -k "$archive" "$smoke"
           "$smoke/rookieclip-daemon" --version
           "$smoke/rookieclip-daemon" --help
           ROOKIECLIP_DB_PATH="$smoke/history.sqlite3" "$smoke/rookieclip-daemon" --history
+          sudo installer -pkg "$package" -target /
+          "$ROOKIECLIP_INSTALL_PREFIX/bin/rookieclip-daemon" --version
+          cmp "$smoke/rookieclip-daemon" "$ROOKIECLIP_INSTALL_PREFIX/bin/rookieclip-daemon"
           printf 'archive=%s\n' "$archive" >> "$GITHUB_OUTPUT"
+          printf 'installer=%s\n' "$package" >> "$GITHUB_OUTPUT"
 
       - name: Upload portable ZIP
         uses: actions/upload-artifact@v7
@@ -196,4 +203,13 @@ jobs:
           path: |
             ${{ steps.package.outputs.archive }}
             ${{ steps.package.outputs.archive }}.sha256
+          if-no-files-found: error
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: rookieclip-macos-${{ matrix.arch }}-installer
+          path: |
+            ${{ steps.package.outputs.installer }}
+            ${{ steps.package.outputs.installer }}.sha256
           if-no-files-found: error

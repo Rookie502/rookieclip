@@ -572,7 +572,11 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let scope = Temporary(std::env::temp_dir().join(format!("rookieclip-file-test-{suffix}")));
+        let temporary_root = std::env::temp_dir();
+        // macOS can expose the temporary directory through /var, a system symlink.
+        #[cfg(target_os = "macos")]
+        let temporary_root = temporary_root.canonicalize()?;
+        let scope = Temporary(temporary_root.join(format!("rookieclip-file-test-{suffix}")));
         let cache = FileCache::for_database(&scope.0.join("history.sqlite3"))?;
         let files = scope.0.join("多个文件");
         fs::create_dir_all(files.join("empty"))?;

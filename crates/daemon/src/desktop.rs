@@ -216,6 +216,12 @@ pub(super) fn run(
             hotkey
         },
     };
+    let pending_update = crate::updates::start();
+    if pending_update.is_some() && ui.applied.start_on_login {
+        if let Err(error) = prefs::set_startup(&ui.applied) {
+            tracing::warn!(%error, "could not move the startup entry to the installed copy");
+        }
+    }
     let timer = Timer::default();
     let mut launch = Some(launch);
     timer.start(TimerMode::Repeated, Duration::from_millis(20), move || {
@@ -228,6 +234,7 @@ pub(super) fn run(
         ui.tick()
     });
     slint::run_event_loop_until_quit()?;
+    crate::updates::apply_on_exit(pending_update);
     Ok(())
 }
 

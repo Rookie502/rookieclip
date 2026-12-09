@@ -766,7 +766,7 @@ fn save_preferences(
     Ok(())
 }
 
-fn set_startup(prefs: &Preferences) -> rookieclip_core::Result<()> {
+pub(super) fn set_startup(prefs: &Preferences) -> rookieclip_core::Result<()> {
     let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
     let name = w!("RookieClip");
     if prefs.start_on_login {

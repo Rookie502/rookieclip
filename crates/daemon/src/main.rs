@@ -13,6 +13,8 @@ use rookieclip_core::storage::History;
 mod desktop;
 #[cfg(windows)]
 mod sync;
+#[cfg(windows)]
+mod updates;
 
 #[cfg(windows)]
 enum CaptureEvent {

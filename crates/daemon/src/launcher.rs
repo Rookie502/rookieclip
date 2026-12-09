@@ -9,6 +9,11 @@ fn main() -> std::process::ExitCode {
     use windows::Win32::System::Threading::CREATE_NO_WINDOW;
     use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
 
+    // Velopack calls this executable during install and update hooks.
+    velopack::VelopackApp::build()
+        .set_auto_apply_on_startup(false)
+        .run();
+
     let launched = (|| -> io::Result<()> {
         let current = std::env::current_exe()?;
         let directory = current

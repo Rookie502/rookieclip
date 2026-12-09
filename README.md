@@ -66,6 +66,8 @@ cargo build --workspace --release --locked --target x86_64-pc-windows-msvc
 ./scripts/package-windows.ps1 -Executable target/x86_64-pc-windows-msvc/release/rookieclip-daemon.exe -OutputDirectory target/dist
 ```
 
+Windows 安装包和增量更新的构建步骤见 [Windows 安装和更新](docs/windows-updates.md)。
+
 Slint Viewer 可直接打开源码、热重载或输出实际渲染的 PNG。预览脚本、MCP 交互验证与 Windows 基准命令见 [Slint 开发说明](docs/slint-ui.md)。
 
 在已登录的 Windows 会话中启动 daemon，复制一段文本后可在另一个终端查看历史。停止并重新启动 daemon 后，同一条历史仍可查询。

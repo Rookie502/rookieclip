@@ -31,6 +31,7 @@ tracing-subscriber = { workspace = true }
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-software", "raw-window-handle-06", "accessibility"] }
+velopack = "=1.2.161"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

@@ -76,8 +76,9 @@ pub(super) fn run(
         Pane::new(View::quick(quick.clone_strong(), visuals.clone())),
     ];
     panes[HISTORY].view.ui().set_pinned(initial.always_on_top);
+    let dark = platform::apply_appearance(initial.appearance);
     for pane in &panes {
-        pane.view.appearance(&initial);
+        pane.view.appearance(&initial, dark);
     }
     let mut hotkey_ready = shell.register_hotkey(parsed);
     if !hotkey_ready && override_hotkey.is_none() && parsed == parse_hotkey("Alt+V")? {
@@ -537,6 +538,7 @@ impl Drop for Selection {
 struct Restore {
     target: Target,
     clipboard_sequence: Option<u32>,
+    leave_panel_open: bool,
     next: Instant,
     until: Instant,
     retries: u8,
@@ -622,6 +624,15 @@ impl Desktop {
             workspace::Event::Command(command) => self.tray_command(command),
             #[cfg(target_os = "macos")]
             workspace::Event::Reopen => self.open_quick(QuickOpen::Show),
+            #[cfg(target_os = "macos")]
+            workspace::Event::AppearanceChanged => {
+                if self.applied.appearance == rookieclip_core::config::Appearance::System {
+                    let dark = platform::effective_dark();
+                    for pane in &self.panes {
+                        pane.view.set_dark(dark);
+                    }
+                }
+            }
             workspace::Event::Exit => {
                 let _ = slint::quit_event_loop();
             }
@@ -717,6 +728,13 @@ impl Desktop {
 
     fn open_quick(&mut self, open: QuickOpen) {
         let toggle = open == QuickOpen::Toggle;
+        #[cfg(target_os = "macos")]
+        if toggle && self.panes[QUICK].view.visible() {
+            self.quick_requested = None;
+            self.restoring = None;
+            self.dismiss();
+            return;
+        }
         if self.selecting.is_some() || self.restoring.is_some() {
             if !toggle {
                 self.quick_requested = Some(open);
@@ -737,9 +755,7 @@ impl Desktop {
             return;
         }
         let clipboard_sequence = (open == QuickOpen::CopyLatest).then(clipboard::sequence);
-        self.target = current.filter(|target| {
-            !target.is_window(self.panes[HISTORY].view.handle()) && !self.shell.owns_target(*target)
-        });
+        self.target = self.paste_target(current);
         #[cfg(windows)]
         self.quick_wheel.reset();
         let pane = &mut self.panes[QUICK];
@@ -782,7 +798,7 @@ impl Desktop {
     }
 
     fn dismiss(&mut self) {
-        self.close_panel(None);
+        self.handoff_panel(None, false);
         if self
             .selecting
             .as_ref()
@@ -790,6 +806,14 @@ impl Desktop {
         {
             self.selecting = None;
         }
+    }
+
+    fn paste_target(&self, target: Option<Target>) -> Option<Target> {
+        target.filter(|target| {
+            !target.is_window(self.panes[HISTORY].view.handle())
+                && !target.is_window(self.panes[QUICK].view.handle())
+                && !self.shell.owns_target(*target)
+        })
     }
 
     fn command(&mut self, index: usize, name: &str) {
@@ -1043,6 +1067,14 @@ impl Desktop {
         }
         self.restore_and_paste(now);
         if self.selecting.is_none() && self.restoring.is_none() {
+            // A panel left open after a paste can be used again from a different app.
+            let quick = &self.panes[QUICK].view;
+            if !self.applied.close_quick_after_paste
+                && quick.visible()
+                && !platform::is_active(quick.handle())
+            {
+                self.target = self.paste_target(Target::foreground());
+            }
             if let Some(open) = self.quick_requested.take() {
                 self.open_quick(open);
             }
@@ -1074,8 +1106,9 @@ impl Desktop {
             || self.applied.accent_rgb != current.accent_rgb
             || self.applied.ui_scale_percent != current.ui_scale_percent
         {
+            let dark = platform::apply_appearance(current.appearance);
             for pane in &self.panes {
-                pane.view.appearance(&current);
+                pane.view.appearance(&current, dark);
             }
         }
         let view = &self.panes[HISTORY].view;
@@ -1282,10 +1315,11 @@ impl Desktop {
             return;
         }
         self.target = selection.target;
-        self.close_panel(selection.paste.then_some(clipboard_sequence));
+        let leave_open = selection.paste && !self.applied.close_quick_after_paste;
+        self.handoff_panel(selection.paste.then_some(clipboard_sequence), leave_open);
     }
 
-    fn close_panel(&mut self, clipboard_sequence: Option<u32>) {
+    fn handoff_panel(&mut self, clipboard_sequence: Option<u32>, leave_panel_open: bool) {
         let quick = self.panes[QUICK].view.handle();
         let was_active = platform::is_active(quick);
         let target = self.target.take().filter(|_| was_active);
@@ -1294,13 +1328,16 @@ impl Desktop {
         if let Some(target) = target {
             target.restore();
         }
-        self.panes[QUICK].view.hide();
+        if !leave_panel_open {
+            self.panes[QUICK].view.hide();
+        }
         if let Some(target) = target {
             if clipboard_sequence.is_some() || !target.ready() {
                 let now = Instant::now();
                 self.restoring = Some(Restore {
                     target,
                     clipboard_sequence,
+                    leave_panel_open,
                     next: now,
                     until: now + Duration::from_secs(1),
                     retries: 0,
@@ -1326,10 +1363,14 @@ impl Desktop {
             pane.show(false);
         } else if pending.target.ready() && (!automatic_paste || focus::keys_released()) {
             let target = pending.target;
+            let leave_open = pending.leave_panel_open;
             self.restoring = None;
             if automatic_paste {
                 if focus::paste(target) {
                     tracing::info!("restored original focus and submitted paste");
+                    if leave_open {
+                        self.panes[QUICK].view.status("已粘贴到原窗口");
+                    }
                 } else {
                     self.manual_paste();
                 }

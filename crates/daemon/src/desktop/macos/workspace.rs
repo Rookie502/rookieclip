@@ -20,6 +20,7 @@ pub(in crate::desktop) enum Event {
     Command(TrayCommand),
     Exit,
     Reopen,
+    AppearanceChanged,
 }
 
 pub(in crate::desktop) struct Shell {
@@ -88,6 +89,7 @@ extern "C" fn send(context: *mut c_void, event: u32) {
         5 => Event::QuickSize,
         6 => Event::Exit,
         7 => Event::Reopen,
+        8 => Event::AppearanceChanged,
         _ => return,
     };
     let _ = unsafe { &*context.cast::<Sender<Event>>() }.send(event);

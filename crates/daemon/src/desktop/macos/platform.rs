@@ -3,7 +3,7 @@
 use std::{ffi::c_void, io, process::Command};
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use rookieclip_core::config::Preferences;
+use rookieclip_core::config::{Appearance, Preferences};
 
 use super::macos as native;
 
@@ -19,6 +19,20 @@ pub(in crate::desktop) const MANUAL_PASTE: &str = "已复制，请在原窗口�
 
 pub(in crate::desktop) fn prepare() {
     unsafe { native::rc_desktop_prepare() }
+}
+
+pub(in crate::desktop) fn apply_appearance(appearance: Appearance) -> bool {
+    let mode = match appearance {
+        Appearance::System => 0,
+        Appearance::Light => 1,
+        Appearance::Dark => 2,
+    };
+    unsafe { native::rc_desktop_set_appearance(mode) };
+    effective_dark()
+}
+
+pub(in crate::desktop) fn effective_dark() -> bool {
+    unsafe { native::rc_desktop_effective_dark() }
 }
 
 pub(in crate::desktop) fn handle(window: &slint::Window) -> io::Result<WindowHandle> {

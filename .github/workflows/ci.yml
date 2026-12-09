@@ -228,6 +228,33 @@ jobs:
           "$desktop" --ui
           sleep 2
           screencapture -x target/ui-previews/rookieclip-macos.png || true
+          kill "$desktop_pid"
+          wait "$desktop_pid" || true
+          desktop_pid=
+          python3 - "$ROOKIECLIP_DB_PATH" <<'PY'
+          import json
+          import sqlite3
+          import sys
+
+          with sqlite3.connect(sys.argv[1]) as database:
+              database.execute(
+                  "INSERT INTO preferences VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json",
+                  (json.dumps({"appearance": "Dark", "close_quick_after_paste": False}),),
+              )
+          PY
+          "$desktop" > "$smoke/dark.log" 2>&1 &
+          desktop_pid=$!
+          for attempt in {1..30}; do
+            if grep -q 'watching macOS clipboard' "$smoke/dark.log"; then break; fi
+            if ! kill -0 "$desktop_pid" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          grep -q 'watching macOS clipboard' "$smoke/dark.log"
+          sleep 1
+          screencapture -x target/ui-previews/rookieclip-macos-dark-quick.png || true
+          "$desktop" --ui
+          sleep 2
+          screencapture -x target/ui-previews/rookieclip-macos-dark.png || true
           printf 'archive=%s\n' "$archive" >> "$GITHUB_OUTPUT"
           printf 'installer=%s\n' "$installer" >> "$GITHUB_OUTPUT"
 

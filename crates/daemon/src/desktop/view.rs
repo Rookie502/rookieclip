@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rookieclip_core::config::{Appearance, Preferences};
+use rookieclip_core::config::Preferences;
 use rookieclip_core::storage::{ClipOrigin, HistoryEntry};
 use slint::{Color, ComponentHandle, Model, ModelNotify, ModelTracker};
 
@@ -173,19 +173,28 @@ impl View {
             }
     }
 
-    pub fn appearance(&self, pref: &Preferences) {
-        let theme: Theme<'_> = match &self.surface {
+    fn theme(&self) -> Theme<'_> {
+        match &self.surface {
             Surface::Manager(window) => window.global(),
             Surface::Quick(window) => window.global(),
-        };
+        }
+    }
+
+    pub fn appearance(&self, pref: &Preferences, dark: bool) {
+        let theme = self.theme();
         theme.set_macos(cfg!(target_os = "macos"));
-        theme.set_dark(pref.appearance == Appearance::Dark);
+        theme.set_dark(dark);
         theme.set_scale(pref.ui_scale_percent as f32 / 100.0);
         theme.set_accent(Color::from_rgb_u8(
             (pref.accent_rgb >> 16) as u8,
             (pref.accent_rgb >> 8) as u8,
             pref.accent_rgb as u8,
         ));
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set_dark(&self, dark: bool) {
+        self.theme().set_dark(dark);
     }
 
     pub fn status(&self, message: &str) {

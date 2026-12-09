@@ -6,6 +6,8 @@ pub(super) type EventCallback = extern "C" fn(*mut c_void, u32);
 
 unsafe extern "C" {
     pub(super) fn rc_desktop_prepare();
+    pub(super) fn rc_desktop_set_appearance(mode: u32);
+    pub(super) fn rc_desktop_effective_dark() -> bool;
     pub(super) fn rc_desktop_create(callback: EventCallback, context: *mut c_void) -> *mut c_void;
     pub(super) fn rc_desktop_destroy(shell: *mut c_void);
     pub(super) fn rc_desktop_has_menu_bar_item(shell: *mut c_void) -> bool;

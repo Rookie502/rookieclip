@@ -63,7 +63,7 @@ macOS 预发行版未使用 Developer ID 签名，也未经 Apple 公证。请�
 
 命令行仍可用于查询和同步。使用拖拽版时，在终端进入 `/Applications/RookieClip.app/Contents/MacOS`，再运行 `./rookieclip-daemon --history` 或下文的配对和同步命令。历史默认位于 `~/Library/Application Support/RookieClip/history.sqlite3`，TLS 私钥存放在登录钥匙串。Mac 的来源识别会参考剪贴板的来源信息或采集时的前台应用。
 
-已发布的 beta.3 打开后在终端运行。菜单栏和共享桌面界面适用于本节描述的后续构建。 [beta.3 发行说明](https://github.com/Rookie502/rookieclip/releases/tag/v0.1.0-beta.3)
+从 beta.4 起，Mac 版从「应用程序」打开时会进入共享桌面界面，并常驻菜单栏。 [beta.4 发行说明](https://github.com/Rookie502/rookieclip/releases/tag/v0.1.0-beta.4)
 
 ## 构建
 

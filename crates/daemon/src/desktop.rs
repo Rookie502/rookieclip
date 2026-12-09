@@ -630,7 +630,7 @@ impl Desktop {
 
     fn tray_command(&mut self, command: workspace::TrayCommand) {
         match command {
-            workspace::TrayCommand::Settings => self.open_settings(2),
+            workspace::TrayCommand::Settings => self.open_manager(2),
             workspace::TrayCommand::Startup => {
                 let enabled = self.shared.read().unwrap().start_on_login;
                 self.preferences.set_startup_from_tray(!enabled);
@@ -681,6 +681,10 @@ impl Desktop {
     }
 
     fn open_manager(&mut self, section: usize) {
+        self.quick_requested = None;
+        self.restoring = None;
+        self.target = None;
+        self.dismiss();
         self.open_section(section);
         let target = Target::foreground();
         let view = &self.panes[HISTORY].view;
@@ -694,14 +698,6 @@ impl Desktop {
         if section == 1 {
             self.settings.open();
         }
-    }
-
-    fn open_settings(&mut self, section: usize) {
-        self.quick_requested = None;
-        self.restoring = None;
-        self.target = None;
-        self.dismiss();
-        self.open_manager(section);
     }
 
     fn toggle_tray_panel(&mut self) {
@@ -806,12 +802,8 @@ impl Desktop {
                 self.panes[index].view.latest();
             }
             "close" => self.dismiss(),
-            "settings" => self.open_settings(2),
-            "history" => {
-                self.target = None;
-                self.dismiss();
-                self.open_history();
-            }
+            "settings" => self.open_manager(2),
+            "history" => self.open_history(),
             "copy" => self.select(index, false),
             "topmost" => {
                 let view = &self.panes[HISTORY].view;

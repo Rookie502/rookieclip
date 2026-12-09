@@ -223,9 +223,10 @@ jobs:
             sleep 1
           done
           "$desktop" --history | grep -q '试运行剪贴板'
+          mkdir -p target/ui-previews
+          screencapture -x target/ui-previews/rookieclip-macos-quick.png || true
           "$desktop" --ui
           sleep 2
-          mkdir -p target/ui-previews
           screencapture -x target/ui-previews/rookieclip-macos.png || true
           printf 'archive=%s\n' "$archive" >> "$GITHUB_OUTPUT"
           printf 'installer=%s\n' "$installer" >> "$GITHUB_OUTPUT"
@@ -252,5 +253,5 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: rookieclip-macos-${{ matrix.arch }}-desktop-preview
-          path: target/ui-previews/rookieclip-macos.png
+          path: target/ui-previews/rookieclip-macos*.png
           if-no-files-found: ignore

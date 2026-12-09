@@ -508,8 +508,8 @@ fn local_file_admission(
     (pref.save_files || send).then_some(LocalFileAdmission {
         save: pref.save_files,
         send,
-        // Folder contents are checked by the transfer worker. Until then
-        // keep those selections in the system clipboard.
+        // Keep folder selections protected. The transfer worker checks
+        // their contents separately from the root files.
         replaceable: !sizes.has_directories && (!pref.sync_files || send),
     })
 }

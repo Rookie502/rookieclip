@@ -1,3 +1,6 @@
 101 ICON "rookieclip.ico"
-102 ICON "rookieclip-private.ico"
+102 ICON "tray-light.ico"
+103 ICON "tray-dark.ico"
+104 ICON "tray-private-light.ico"
+105 ICON "tray-private-dark.ico"
 1 24 "desktop.manifest"

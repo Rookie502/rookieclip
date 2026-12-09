@@ -54,6 +54,7 @@ pub struct Shell {
     pub events: Receiver<Event>,
     _surface: Box<Surface>,
     tray: bool,
+    tray_dark: bool,
     hotkey: bool,
     private: bool,
 }
@@ -97,11 +98,13 @@ impl Shell {
             taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
         });
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&*surface as *const Surface) as isize) };
+        let tray_dark = platform::tray_dark();
         Ok(Self {
             hwnd,
             events,
             _surface: surface,
-            tray: update_tray(hwnd, false, NIM_ADD),
+            tray: update_tray(hwnd, false, tray_dark, NIM_ADD),
+            tray_dark,
             hotkey: false,
             private: false,
         })
@@ -140,14 +143,24 @@ impl Shell {
     }
 
     pub fn recreate_tray(&mut self) {
-        self.tray = update_tray(self.hwnd, self.private, NIM_ADD);
+        self.tray_dark = platform::tray_dark();
+        self.tray = update_tray(self.hwnd, self.private, self.tray_dark, NIM_ADD);
+    }
+
+    pub fn refresh_tray_appearance(&mut self) {
+        let dark = platform::tray_dark();
+        if dark != self.tray_dark
+            && (!self.tray || update_tray(self.hwnd, self.private, dark, NIM_MODIFY))
+        {
+            self.tray_dark = dark;
+        }
     }
 
     pub fn set_private_mode(&mut self, private: bool) {
         if self.private != private {
             self.private = private;
             if self.tray {
-                update_tray(self.hwnd, private, NIM_MODIFY);
+                update_tray(self.hwnd, private, self.tray_dark, NIM_MODIFY);
             }
         }
     }
@@ -249,8 +262,8 @@ fn notice(hwnd: HWND) -> NOTIFYICONDATAW {
     }
 }
 
-fn update_tray(hwnd: HWND, private: bool, operation: NOTIFY_ICON_MESSAGE) -> bool {
-    let Ok(icon) = super::brand::tray_icon(16, private) else {
+fn update_tray(hwnd: HWND, private: bool, dark: bool, operation: NOTIFY_ICON_MESSAGE) -> bool {
+    let Ok(icon) = super::brand::tray_icon(16, private, dark) else {
         return false;
     };
     let mut notify = notice(hwnd);
@@ -265,7 +278,11 @@ fn update_tray(hwnd: HWND, private: bool, operation: NOTIFY_ICON_MESSAGE) -> boo
     for (slot, unit) in notify.szTip.iter_mut().zip(tip.encode_utf16()) {
         *slot = unit;
     }
-    unsafe { Shell_NotifyIconW(operation, &notify) }.as_bool()
+    let applied = unsafe { Shell_NotifyIconW(operation, &notify) }.as_bool();
+    if applied {
+        tracing::info!(private, dark, "verified tray appearance");
+    }
+    applied
 }
 
 impl Drop for Shell {

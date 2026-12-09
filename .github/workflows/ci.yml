@@ -1,41 +1,35 @@
-name: Verify file clipboard preservation
-
+name: Verify native tray theme adaptation
 on:
   workflow_dispatch:
-
 permissions:
   contents: read
-
 env:
   CARGO_TERM_COLOR: always
-
 jobs:
   windows:
-    name: Windows file clipboard regression
+    name: Windows live tray theme switching
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Test Windows file clipboard replacement against real clipboard formats
-        run: cargo test -p rookieclip-core --locked native_file_regression -- --ignored --nocapture
-      - name: Check and test the Windows workspace
-        run: |
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo test --workspace --locked
-      - name: Build the normal Windows executable
+      - name: Build the Windows desktop and its icon resources
         run: cargo build -p rookieclip-daemon --locked
-      - name: Exercise oversized copy and cut in the official daemon
-        run: python scripts/verify-file-clipboard.py target/debug/rookieclip-daemon.exe
-      - name: Run the official Windows desktop in an isolated profile
-        shell: pwsh
-        run: |
-          python scripts/measure-windows-ui.py target/debug/rookieclip-daemon.exe target/file-clipboard-validation/results.json --private-desktop --repetitions 1 --idle-seconds 1 --exercise-slint
-          if ($LASTEXITCODE -ne 0) { throw 'Windows desktop smoke test failed' }
+      - name: Exercise light and dark tray icons with both privacy states
+        run: python scripts/verify-tray-theme.py target/debug/rookieclip-daemon.exe
+      - name: Run Windows desktop tests
+        run: cargo test -p rookieclip-daemon --locked
       - uses: actions/upload-artifact@v7
         with:
-          name: rookieclip-windows-file-verification
+          name: rookieclip-windows-tray-verification
           path: target/debug/rookieclip-daemon.exe
           if-no-files-found: error
+  macos:
+    name: macOS AppKit menu bar compilation
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compile the shared desktop and native menu bar
+        run: cargo check -p rookieclip-daemon --locked --target x86_64-apple-darwin

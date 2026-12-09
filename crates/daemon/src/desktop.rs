@@ -677,6 +677,8 @@ impl Desktop {
             #[cfg(target_os = "macos")]
             workspace::Event::Reopen => self.open_quick(QuickOpen::Show),
             workspace::Event::AppearanceChanged => {
+                #[cfg(windows)]
+                self.shell.refresh_tray_appearance();
                 if self.applied.appearance == rookieclip_core::config::Appearance::System {
                     let dark = platform::effective_dark();
                     for pane in &self.panes {

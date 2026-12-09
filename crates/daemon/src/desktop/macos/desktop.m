@@ -110,20 +110,26 @@ bool rc_desktop_effective_dark(void) {
     }
 }
 
+static void update_status_button(NSStatusBarButton *button, bool privateMode) {
+    NSString *label = privateMode ? @"RookieClip · 隐身模式" : @"RookieClip";
+    NSImage *image = nil;
+    if (@available(macOS 11.0, *)) {
+        image = [[NSImage imageWithSystemSymbolName:(privateMode ? @"eye.slash" : @"list.clipboard")
+                            accessibilityDescription:label] copy];
+        image.template = YES;
+    }
+    button.image = image;
+    button.title = image ? @"" : privateMode ? @"RC 隐" : @"RC";
+    button.toolTip = label;
+}
+
 void *rc_desktop_create(DesktopEvent event, void *context) {
     RCDesktopShell *shell = [RCDesktopShell new];
     shell.event = event;
     shell.context = context;
     shell.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     NSStatusBarButton *button = shell.item.button;
-    if (@available(macOS 11.0, *)) {
-        button.image = [NSImage imageWithSystemSymbolName:@"list.clipboard"
-                                accessibilityDescription:@"RookieClip"];
-    }
-    if (!button.image) {
-        button.title = @"RC";
-    }
-    button.toolTip = @"RookieClip";
+    update_status_button(button, false);
     button.target = shell;
     button.action = @selector(click:);
     [button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
@@ -200,14 +206,7 @@ void rc_desktop_update_tray_menu(void *opaque, bool enabled, bool startupReady, 
 
 void rc_desktop_set_private_mode(void *opaque, bool enabled) {
     RCDesktopShell *shell = (__bridge RCDesktopShell *)opaque;
-    NSStatusBarButton *button = shell.item.button;
-    NSString *label = enabled ? @"RookieClip · 隐身模式" : @"RookieClip";
-    if (@available(macOS 11.0, *)) {
-        button.image = [NSImage imageWithSystemSymbolName:(enabled ? @"eye.slash" : @"list.clipboard")
-                                accessibilityDescription:label];
-    }
-    button.title = button.image ? @"" : enabled ? @"RC 隐" : @"RC";
-    button.toolTip = label;
+    update_status_button(shell.item.button, enabled);
     shell.privacy.state = enabled ? NSControlStateValueOn : NSControlStateValueOff;
 }
 

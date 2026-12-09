@@ -915,7 +915,8 @@ impl Drop for Page {
 
 #[cfg(test)]
 mod tests {
-    use super::pairing_code;
+    use super::{pairing_code, sync_online};
+    use std::net::TcpListener;
 
     #[test]
     fn pasted_pairing_code_keeps_leading_zeroes_and_rejects_non_digits() {
@@ -924,13 +925,6 @@ mod tests {
             assert!(pairing_code(invalid).is_none());
         }
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::sync_online;
-    use std::net::TcpListener;
-
     #[test]
     fn paired_device_requires_tailnet_and_a_running_sync_listener() -> std::io::Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0")?;

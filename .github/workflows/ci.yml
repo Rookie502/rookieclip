@@ -4,15 +4,18 @@ on:
   workflow_dispatch:
 
 permissions:
-  actions: read
+  actions: write
+  checks: read
   contents: write
 
 jobs:
   publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 110
     env:
       BUILD_RUN: '48337872606'
+      ARM_RUN: '48344098170'
+      ARM_RUN_SHA: 'c2e66dc676e275d66fdddc981141bda4aa7317c2'
       RELEASE_SHA: 'bea27eacbc5eae938ec04354a325c6be80386b99'
       RELEASE_TAG: v0.1.0-beta.5
       GH_REPO: ${{ github.repository }}
@@ -20,32 +23,86 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Wait for the exact release build to succeed
+      - name: Wait for native ARM validation and retry runner acquisition if necessary
+        id: release-builds
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for attempt in {1..70}; do
-            if run="$(gh run view "$BUILD_RUN" --json headSha,status,conclusion)"; then
-              jq -e --arg sha "$RELEASE_SHA" '.headSha == $sha' <<< "$run" >/dev/null
-              if jq -e '.status == "completed"' <<< "$run" >/dev/null; then
-                jq -e '.conclusion == "success"' <<< "$run"
-                exit 0
+          set -euo pipefail
+          retries=0
+          for attempt in {1..88}; do
+            primary="$(gh run view "$BUILD_RUN" --json headSha,status,conclusion,jobs)"
+            arm="$(gh run view "$ARM_RUN" --json headSha,status,conclusion)"
+            jq -e --arg sha "$RELEASE_SHA" '
+              .headSha == $sha
+              and ([.jobs[] | select(.name == "rustfmt"
+                 or .name == "clippy + test"
+                 or .name == "core portability (linux)"
+                 or .name == "build (windows x64)"
+                 or .name == "build and package (macOS x86_64)") | .conclusion]
+                 == ["success", "success", "success", "success", "success"])
+              ' <<< "$primary"
+            jq -e --arg sha "$ARM_RUN_SHA" '.headSha == $sha' <<< "$arm"
+            if jq -e '.status == "completed" and .conclusion == "success"' <<< "$primary"; then
+              printf 'arm-run=%s\n' "$BUILD_RUN" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if jq -e '.status == "completed" and .conclusion == "success"' <<< "$arm"; then
+              printf 'arm-run=%s\n' "$ARM_RUN" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if jq -e '.status == "completed"' <<< "$primary"; then
+              job="$(jq -er '
+                .jobs[] | select(.name == "build and package (macOS arm64)" and .conclusion == "cancelled") | .databaseId
+              ' <<< "$primary")"
+              gh api "repos/$GH_REPO/check-runs/$job/annotations" |
+                jq -e 'any(.[]; (.message | contains("job was not acquired by Runner")))' >/dev/null
+              if (( retries < 4 )); then
+                sleep 60
+                gh api --method POST "repos/$GH_REPO/actions/jobs/$job/rerun"
+                retries=$((retries + 1))
+              elif jq -e '.status == "completed"' <<< "$arm" >/dev/null; then
+                exit 1
               fi
             fi
-            sleep 20
+            sleep 60
           done
           exit 1
       - uses: actions/download-artifact@v8
         with:
-          pattern: 'rookieclip-*-portable'
-          path: dist
+          name: rookieclip-windows-x64-portable
+          path: dist/rookieclip-windows-x64-portable
           run-id: ${{ env.BUILD_RUN }}
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@v8
         with:
-          pattern: 'rookieclip-*-installer'
-          path: dist
+          name: rookieclip-windows-x64-installer
+          path: dist/rookieclip-windows-x64-installer
           run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: rookieclip-macos-x86_64-portable
+          path: dist/rookieclip-macos-x86_64-portable
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: rookieclip-macos-x86_64-installer
+          path: dist/rookieclip-macos-x86_64-installer
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: rookieclip-macos-arm64-portable
+          path: dist/rookieclip-macos-arm64-portable
+          run-id: ${{ steps.release-builds.outputs.arm-run }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: rookieclip-macos-arm64-installer
+          path: dist/rookieclip-macos-arm64-installer
+          run-id: ${{ steps.release-builds.outputs.arm-run }}
           github-token: ${{ github.token }}
       - name: Verify build assets and publish the prerelease
         env:

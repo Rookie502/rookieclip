@@ -156,7 +156,6 @@ jobs:
             target: x86_64-apple-darwin
     env:
       ROOKIECLIP_TARGET: ${{ matrix.target }}
-      ROOKIECLIP_INSTALL_PREFIX: ${{ vars.ROOKIECLIP_MACOS_INSTALL_PREFIX || '/usr/local' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -175,12 +174,12 @@ jobs:
         run: cargo test --workspace --locked --target "$ROOKIECLIP_TARGET"
 
       - name: Build release
-        run: cargo build --locked --release --target "$ROOKIECLIP_TARGET" --bin rookieclip-daemon
+        run: cargo build --locked --release --target "$ROOKIECLIP_TARGET" -p rookieclip-daemon
 
       - name: Package and smoke-test the ZIP and DMG installer
         id: package
         run: |
-          archive="$(python3 scripts/package-macos.py --target "$ROOKIECLIP_TARGET" --installer --install-prefix "$ROOKIECLIP_INSTALL_PREFIX")"
+          archive="$(python3 scripts/package-macos.py --target "$ROOKIECLIP_TARGET" --installer)"
           installer="${archive%.zip}.dmg"
           (cd "$(dirname "$archive")" &&
             shasum -a 256 -c "$(basename "$archive").sha256" "$(basename "$installer").sha256")
@@ -191,9 +190,25 @@ jobs:
           "$smoke/portable/rookieclip-daemon" --help
           ROOKIECLIP_DB_PATH="$smoke/history.sqlite3" "$smoke/portable/rookieclip-daemon" --history
           hdiutil attach -readonly -nobrowse -mountpoint "$smoke/volume" "$installer"
-          sudo installer -pkg "$smoke/volume/RookieClip.pkg" -target /
-          "$ROOKIECLIP_INSTALL_PREFIX/bin/rookieclip-daemon" --version
-          cmp "$smoke/portable/rookieclip-daemon" "$ROOKIECLIP_INSTALL_PREFIX/bin/rookieclip-daemon"
+          test "$(readlink "$smoke/volume/Applications")" = /Applications
+          test ! -e "$smoke/volume/RookieClip.pkg"
+          app="$smoke/Applications/RookieClip.app"
+          mkdir "$smoke/Applications"
+          ditto "$smoke/volume/RookieClip.app" "$app"
+          hdiutil detach "$smoke/volume"
+          plutil -lint "$app/Contents/Info.plist"
+          codesign --verify --deep --strict "$app"
+          cmp <("$smoke/portable/rookieclip-daemon" --version) <("$app/Contents/MacOS/rookieclip-daemon" --version)
+          "$app/Contents/MacOS/RookieClip" --version > "$smoke/expected"
+          open -n -W --stdout "$smoke/launched" "$app" --args --version
+          cmp "$smoke/expected" "$smoke/launched"
+          open -n "$app"
+          history="$HOME/Library/Application Support/RookieClip/history.sqlite3"
+          for attempt in {1..20}; do
+            test -s "$history" && break
+            sleep 1
+          done
+          test -s "$history"
           printf 'archive=%s\n' "$archive" >> "$GITHUB_OUTPUT"
           printf 'installer=%s\n' "$installer" >> "$GITHUB_OUTPUT"
 

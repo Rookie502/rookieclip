@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import subprocess
@@ -19,7 +20,9 @@ MAC_TARGETS = {
     "x86_64-apple-darwin": "x86_64",
 }
 LICENSE_NAME = re.compile(r"^(LICENSES?|LICENCE|COPYING|NOTICE)(?:[-_.].*)?$", re.I)
-DEFAULT_PACKAGE_ID = "io.github.rookie502.rookieclip"
+APP_NAME = "RookieClip"
+DEFAULT_BUNDLE_ID = "io.github.rookie502.rookieclip"
+BRAND_RESOURCES = REPO / "crates" / "daemon" / "resources"
 
 
 def run(*command):
@@ -75,24 +78,69 @@ def write_checksum(path):
     return checksum
 
 
+def create_app(volume, executable, launcher, version, identifier, documents, notices_text):
+    app = volume / f"{APP_NAME}.app"
+    contents = app / "Contents"
+    binaries = contents / "MacOS"
+    binaries.mkdir(parents=True)
+    daemon = binaries / PACKAGE
+    shutil.copy2(executable, daemon)
+    shutil.copy2(launcher, binaries / APP_NAME)
+    resources = contents / "Resources"
+    resources.mkdir()
+    for filename, source in documents.items():
+        shutil.copy2(source, resources / filename)
+    icon_license = (BRAND_RESOURCES / "vendor" / "lucide" / "LICENSE").read_text(encoding="utf-8")
+    (resources / "THIRD-PARTY-NOTICES.txt").write_text(
+        "Lucide Static 0.468.0 — clipboard-check icon\n" + icon_license + "\n" + notices_text,
+        encoding="utf-8",
+    )
+
+    iconset = volume.parent / f"{APP_NAME}.iconset"
+    iconset.mkdir()
+    icon = BRAND_RESOURCES / "rookieclip.png"
+    for size in (16, 32, 128, 256, 512):
+        for scale in (1, 2):
+            pixels = str(size * scale)
+            suffix = "@2x" if scale == 2 else ""
+            run("sips", "-z", pixels, pixels, str(icon), "--out",
+                str(iconset / f"icon_{size}x{size}{suffix}.png"))
+    run("iconutil", "-c", "icns", str(iconset), "-o", str(resources / f"{APP_NAME}.icns"))
+    bundle_version = version.split("+", 1)[0].split("-", 1)[0]
+    with (contents / "Info.plist").open("wb") as stream:
+        plistlib.dump({
+            "CFBundleName": APP_NAME,
+            "CFBundleDisplayName": APP_NAME,
+            "CFBundleExecutable": APP_NAME,
+            "CFBundleIdentifier": identifier,
+            "CFBundleIconFile": f"{APP_NAME}.icns",
+            "CFBundleInfoDictionaryVersion": "6.0",
+            "CFBundlePackageType": "APPL",
+            "CFBundleShortVersionString": bundle_version,
+            "CFBundleVersion": bundle_version,
+            "LSUIElement": True,
+        }, stream)
+    for code in (daemon, app):
+        run("codesign", "--force", "--sign", "-", str(code))
+    (volume / "Applications").symlink_to("/Applications")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", choices=MAC_TARGETS, help="Rust target (defaults to rustc host)")
     parser.add_argument("--executable", type=Path, help="override the Cargo release binary path")
     parser.add_argument("--output-directory", type=Path, help="defaults to Cargo's dist directory")
-    parser.add_argument("--installer", action="store_true", help="also build a DMG with an installer")
-    parser.add_argument("--install-prefix", type=Path, default=Path("/usr/local"))
-    parser.add_argument("--package-id", default=DEFAULT_PACKAGE_ID)
+    parser.add_argument("--installer", action="store_true", help="also build a drag-to-Applications DMG")
+    parser.add_argument("--launcher", type=Path, help="override the Finder launcher binary path")
+    parser.add_argument("--bundle-id", default=DEFAULT_BUNDLE_ID)
     args = parser.parse_args()
     target = args.target
     if target is None:
         target = dict(line.split(": ", 1) for line in run("rustc", "-vV").splitlines()[1:])["host"]
     if target not in MAC_TARGETS:
         parser.error(f"unsupported macOS target: {target}")
-    if args.installer and not args.install_prefix.is_absolute():
-        parser.error("installer prefix must be an absolute path")
-    if args.installer and not re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", args.package_id):
-        parser.error("installer package ID must be a reverse-DNS identifier")
+    if args.installer and not re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", args.bundle_id):
+        parser.error("bundle ID must be a reverse-DNS identifier")
 
     metadata = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1",
                               "--filter-platform", target))
@@ -109,6 +157,14 @@ def main():
         parser.error(f"{executable} is not a {architecture} Mach-O executable")
     if run(str(executable), "--version") != f"{PACKAGE} {version}":
         parser.error(f"executable version does not match Cargo metadata ({version})")
+    launcher = (args.launcher or executable.with_name(APP_NAME)).resolve()
+    if args.installer:
+        if not launcher.is_file() or not launcher.stat().st_mode & 0o111:
+            parser.error(f"missing or non-executable app launcher: {launcher}")
+        if run("lipo", "-archs", str(launcher)) != architecture:
+            parser.error(f"{launcher} is not a {architecture} Mach-O executable")
+        if run(str(launcher), "--version") != f"{APP_NAME} {version}":
+            parser.error(f"launcher version does not match Cargo metadata ({version})")
 
     name = f"rookieclip-v{version}-macos-{architecture}"
     documents = {name: REPO / name for name in ("LICENSE", "README.md")}
@@ -127,21 +183,11 @@ def main():
             package_zip.writestr("THIRD-PARTY-NOTICES.txt", notices_text)
         artifacts = [archive]
         if args.installer:
-            payload = staging / "payload"
-            (payload / "bin").mkdir(parents=True)
-            shutil.copy2(executable, payload / "bin" / PACKAGE)
-            doc_dir = payload / "share" / "doc" / "rookieclip"
-            doc_dir.mkdir(parents=True)
-            for filename, source in documents.items():
-                shutil.copy2(source, doc_dir / filename)
-            (doc_dir / "THIRD-PARTY-NOTICES.txt").write_text(notices_text, encoding="utf-8")
             volume = staging / "volume"
             volume.mkdir()
-            installer = volume / "RookieClip.pkg"
-            run("pkgbuild", "--root", str(payload), "--identifier", args.package_id,
-                "--install-location", str(args.install_prefix), "--version", version, str(installer))
+            create_app(volume, executable, launcher, version, args.bundle_id, documents, notices_text)
             disk_image = staging / f"{name}.dmg"
-            run("hdiutil", "create", "-srcfolder", str(volume), "-volname", "RookieClip",
+            run("hdiutil", "create", "-srcfolder", str(volume), "-volname", APP_NAME,
                 "-format", "UDZO", str(disk_image))
             artifacts.append(disk_image)
         for artifact in artifacts:

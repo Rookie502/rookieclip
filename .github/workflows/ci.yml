@@ -177,24 +177,25 @@ jobs:
       - name: Build release
         run: cargo build --locked --release --target "$ROOKIECLIP_TARGET" --bin rookieclip-daemon
 
-      - name: Package and smoke-test the ZIP and installer
+      - name: Package and smoke-test the ZIP and DMG installer
         id: package
         run: |
           archive="$(python3 scripts/package-macos.py --target "$ROOKIECLIP_TARGET" --installer --install-prefix "$ROOKIECLIP_INSTALL_PREFIX")"
-          package="${archive%.zip}.pkg"
+          installer="${archive%.zip}.dmg"
           (cd "$(dirname "$archive")" &&
-            shasum -a 256 -c "$(basename "$archive").sha256" "$(basename "$package").sha256")
+            shasum -a 256 -c "$(basename "$archive").sha256" "$(basename "$installer").sha256")
           smoke="$(mktemp -d)"
-          trap 'rm -rf "$smoke"' EXIT
-          ditto -x -k "$archive" "$smoke"
-          "$smoke/rookieclip-daemon" --version
-          "$smoke/rookieclip-daemon" --help
-          ROOKIECLIP_DB_PATH="$smoke/history.sqlite3" "$smoke/rookieclip-daemon" --history
-          sudo installer -pkg "$package" -target /
+          trap 'hdiutil detach "$smoke/volume" >/dev/null 2>&1 || true; rm -rf "$smoke"' EXIT
+          ditto -x -k "$archive" "$smoke/portable"
+          "$smoke/portable/rookieclip-daemon" --version
+          "$smoke/portable/rookieclip-daemon" --help
+          ROOKIECLIP_DB_PATH="$smoke/history.sqlite3" "$smoke/portable/rookieclip-daemon" --history
+          hdiutil attach -readonly -nobrowse -mountpoint "$smoke/volume" "$installer"
+          sudo installer -pkg "$smoke/volume/RookieClip.pkg" -target /
           "$ROOKIECLIP_INSTALL_PREFIX/bin/rookieclip-daemon" --version
-          cmp "$smoke/rookieclip-daemon" "$ROOKIECLIP_INSTALL_PREFIX/bin/rookieclip-daemon"
+          cmp "$smoke/portable/rookieclip-daemon" "$ROOKIECLIP_INSTALL_PREFIX/bin/rookieclip-daemon"
           printf 'archive=%s\n' "$archive" >> "$GITHUB_OUTPUT"
-          printf 'installer=%s\n' "$package" >> "$GITHUB_OUTPUT"
+          printf 'installer=%s\n' "$installer" >> "$GITHUB_OUTPUT"
 
       - name: Upload portable ZIP
         uses: actions/upload-artifact@v7

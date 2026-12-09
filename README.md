@@ -51,13 +51,13 @@ rookieclip/
 
 ## 安装和运行 macOS 版
 
-在 [GitHub Releases](https://github.com/Rookie502/rookieclip/releases) 下载 `.pkg` 安装包或便携 ZIP。Apple 芯片选择 `arm64`，Intel 芯片选择 `x86_64`。安装完成后打开终端并运行 `rookieclip-daemon`。使用便携版时，在解压后的目录运行以下命令。
+在 [GitHub Releases](https://github.com/Rookie502/rookieclip/releases) 下载 `.dmg` 安装映像或便携 ZIP。Apple 芯片选择 `arm64`，Intel 芯片选择 `x86_64`。打开 `.dmg` 后运行其中的 `RookieClip.pkg`。安装完成后打开终端并运行 `rookieclip-daemon`。使用便携版时，在解压后的目录运行以下命令。
 
 ```sh
 ./rookieclip-daemon
 ```
 
-macOS 预发行安装包未签名、未公证。确认安装包来自官方 Release 并校验 SHA-256 后，双击该 `.pkg`。如果 macOS 提示无法验证开发者，打开「系统设置 → 隐私与安全性」，在「安全性」区域找到该安装包，点「仍要打开」，再确认。这个例外只针对该安装包。 [Apple 支持](https://support.apple.com/zh-cn/102445)
+macOS 预发行安装程序未签名、未公证。请从官方 Release 下载并核对 `.dmg` 的 SHA-256。如果打开映像中的安装程序时，macOS 提示无法验证开发者，打开「系统设置 → 隐私与安全性」，在「安全性」区域找到该安装程序，点「仍要打开」，再确认。这个例外只针对该安装程序。 [Apple 支持](https://support.apple.com/zh-cn/102445)
 
 macOS 首版通过终端提供采集、历史查询、写回和 Tailscale 同步。历史窗口、托盘和快捷面板目前由 Windows 桌面版提供。在另一个终端运行 `rookieclip-daemon --history` 可查询记录。历史默认位于 `~/Library/Application Support/RookieClip/history.sqlite3`，TLS 私钥存放在登录钥匙串。双机同步使用下文的配对命令。
 
@@ -71,7 +71,7 @@ cargo test --workspace --locked
 cargo run -p rookieclip-daemon --locked -- --popup
 ```
 
-GitHub CI 运行格式检查、Windows Clippy 和测试，以及 Linux 核心库测试。Windows x64、macOS arm64 和 macOS x86_64 各生成便携 ZIP 和 SHA-256 校验文件。两个 macOS 构建还会生成 `.pkg` 并执行安装测试。
+GitHub CI 运行格式检查、Windows Clippy 和测试，以及 Linux 核心库测试。Windows x64、macOS arm64 和 macOS x86_64 各生成便携 ZIP 和 SHA-256 校验文件。两个 macOS 构建还会生成 `.dmg` 并执行挂载和安装测试。
 
 ```powershell
 cargo build --workspace --release --locked --target x86_64-pc-windows-msvc

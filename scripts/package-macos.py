@@ -80,7 +80,7 @@ def main():
     parser.add_argument("--target", choices=MAC_TARGETS, help="Rust target (defaults to rustc host)")
     parser.add_argument("--executable", type=Path, help="override the Cargo release binary path")
     parser.add_argument("--output-directory", type=Path, help="defaults to Cargo's dist directory")
-    parser.add_argument("--installer", action="store_true", help="also build a macOS Installer package")
+    parser.add_argument("--installer", action="store_true", help="also build a DMG with an installer")
     parser.add_argument("--install-prefix", type=Path, default=Path("/usr/local"))
     parser.add_argument("--package-id", default=DEFAULT_PACKAGE_ID)
     args = parser.parse_args()
@@ -135,10 +135,15 @@ def main():
             for filename, source in documents.items():
                 shutil.copy2(source, doc_dir / filename)
             (doc_dir / "THIRD-PARTY-NOTICES.txt").write_text(notices_text, encoding="utf-8")
-            installer = staging / f"{name}.pkg"
+            volume = staging / "volume"
+            volume.mkdir()
+            installer = volume / "RookieClip.pkg"
             run("pkgbuild", "--root", str(payload), "--identifier", args.package_id,
                 "--install-location", str(args.install_prefix), "--version", version, str(installer))
-            artifacts.append(installer)
+            disk_image = staging / f"{name}.dmg"
+            run("hdiutil", "create", "-srcfolder", str(volume), "-volname", "RookieClip",
+                "-format", "UDZO", str(disk_image))
+            artifacts.append(disk_image)
         for artifact in artifacts:
             checksum = write_checksum(artifact)
             artifact.replace(output / artifact.name)

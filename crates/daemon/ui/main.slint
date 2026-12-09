@@ -1,6 +1,7 @@
 import { Palette } from "std-widgets.slint";
 import { ActionButton, Rule, Theme } from "design.slint";
 import { HistoryBody, HistoryUi, ClipRow } from "history.slint";
+import { QuickPanel } from "quick.slint";
 import { PreferencesBody, PreferencesUi, SettingRow } from "settings.slint";
 import { SyncBody, SyncUi, DeviceRow } from "sync.slint";
 
@@ -124,16 +125,10 @@ export component QuickWindow inherits Window {
     min-height: 270px;
     no-frame: true;
     always-on-top: true;
-    public function focus-search() { body.search-focus(); }
+    public function focus-search() { panel.focus-search(); }
     private property <bool> dark: Theme.dark;
     changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
     init => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
-    out property <length> history-list-height: body.actual-list-height;
-    body := HistoryBody {
-        x: 0;
-        y: 0;
-        compact: true;
-        width: parent.width;
-        height: parent.height;
-    }
+    out property <length> history-list-height: panel.history-list-height;
+    panel := QuickPanel {}
 }

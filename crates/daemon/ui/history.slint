@@ -64,13 +64,13 @@ component ClipItem inherits Rectangle {
             width: 10 * Theme.unit;
             border-radius: Theme.radius;
             background: Theme.rail;
-            if root.item.thumbnail.width > 0 : Image {
+            if !root.compact && root.item.thumbnail.width > 0 : Image {
                 width: parent.width;
                 height: parent.height;
                 source: root.item.thumbnail;
                 image-fit: contain;
             }
-            if root.item.thumbnail.width == 0 : Text {
+            if root.compact || root.item.thumbnail.width == 0 : Text {
                 text: root.item.kind;
                 color: root.item.unavailable ? Theme.danger : Theme.active;
                 font-size: Theme.small;
@@ -80,6 +80,7 @@ component ClipItem inherits Rectangle {
             }
         }
         VerticalLayout {
+            horizontal-stretch: 1;
             spacing: 2px;
             alignment: center;
             Text {
@@ -110,6 +111,18 @@ component ClipItem inherits Rectangle {
                     horizontal-stretch: 1;
                 }
                 Note { text: root.item.time; wrap: no-wrap; }
+            }
+        }
+        if root.compact && root.item.thumbnail.width > 0 : Rectangle {
+            width: 84px * Theme.scale;
+            border-radius: Theme.radius;
+            background: Theme.rail;
+            clip: true;
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.item.thumbnail;
+                image-fit: contain;
             }
         }
     }
@@ -166,7 +179,6 @@ export component HistoryBody inherits FocusScope {
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
-            if root.compact : ActionButton { label: "同步"; quiet: true; activated => { HistoryUi.command("sync"); } }
             if root.compact : ActionButton { label: "设置"; quiet: true; activated => { HistoryUi.command("settings"); } }
             if root.compact : ActionButton { label: "关闭"; quiet: true; activated => { HistoryUi.command("close"); } }
             if !root.compact : ActionButton {
@@ -234,7 +246,10 @@ export component HistoryBody inherits FocusScope {
                                 compact: root.compact;
                                 item: row;
                                 active: index == HistoryUi.selection;
-                                clicked => { HistoryUi.row-click(index); }
+                                clicked => {
+                                    HistoryUi.selection = index;
+                                    HistoryUi.row-click(index);
+                                }
                                 double-clicked => { HistoryUi.double-click(index); }
                                 action(command) => { HistoryUi.select(index); HistoryUi.command(command); }
                             }

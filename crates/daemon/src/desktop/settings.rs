@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +18,7 @@ use super::{DeviceRow, ManagerWindow, SyncUi};
 use crate::sync::{self, PairRole, Report, State};
 
 const REFRESH_RATE: Duration = Duration::from_secs(5);
+const PRESENCE_TIMEOUT: Duration = Duration::from_millis(400);
 
 #[derive(Clone, PartialEq, Eq)]
 struct Device {
@@ -25,6 +26,7 @@ struct Device {
     host_name: String,
     alias: Option<String>,
     address: Option<Ipv4Addr>,
+    tailnet_online: bool,
     online: bool,
     paired: bool,
 }
@@ -33,12 +35,25 @@ impl Device {
     fn name(&self) -> &str {
         self.alias.as_deref().unwrap_or(&self.host_name)
     }
+
+    fn status(&self) -> &'static str {
+        match (self.paired, self.online, self.tailnet_online) {
+            (true, true, _) => "已配对 · 在线",
+            (true, false, _) => "已配对 · 离线",
+            (false, _, true) => "未配对 · Tailscale 在线",
+            (false, _, false) => "未配对 · 离线",
+        }
+    }
 }
 
 struct Discovery {
     local: std::result::Result<Ipv4Addr, String>,
     name: String,
     devices: Vec<Device>,
+}
+
+fn sync_online(tailnet_online: bool, paired: bool, endpoint: SocketAddr) -> bool {
+    tailnet_online && paired && TcpStream::connect_timeout(&endpoint, PRESENCE_TIMEOUT).is_ok()
 }
 
 fn discover(path: &Path) -> Result<Discovery> {
@@ -53,6 +68,7 @@ fn discover(path: &Path) -> Result<Discovery> {
                 host_name: label.map_or_else(|| "未知设备".into(), |label| label.host_name.clone()),
                 alias: label.and_then(|label| label.alias.clone()),
                 address: None,
+                tailnet_online: false,
                 online: false,
                 paired: true,
             };
@@ -79,6 +95,7 @@ fn discover(path: &Path) -> Result<Discovery> {
                         continue;
                     }
                     let paired = devices.contains_key(&node.id);
+                    let tailnet_online = node.online && local.is_ok();
                     let old = devices.get(&node.id);
                     let alias = old.and_then(|device| device.alias.clone());
                     if old.is_some_and(|device| device.host_name != node.host_name) {
@@ -91,7 +108,8 @@ fn discover(path: &Path) -> Result<Discovery> {
                             host_name: node.host_name.clone(),
                             alias,
                             address: Some(address),
-                            online: node.online && local.is_ok(),
+                            tailnet_online,
+                            online: sync_online(tailnet_online, paired, sync::endpoint(address)),
                             paired,
                         },
                     );
@@ -409,7 +427,7 @@ impl Page {
     fn start_pairing(&mut self, host: bool) {
         let Some(address) = self
             .selected()
-            .filter(|device| device.online && !device.paired)
+            .filter(|device| device.tailnet_online && !device.paired)
             .and_then(|device| device.address)
         else {
             return;
@@ -552,16 +570,7 @@ impl Page {
                         address: device
                             .address
                             .map_or_else(|| "暂无地址".into(), |ip| ip.to_string().into()),
-                        status: format!(
-                            "{} · {}",
-                            if device.paired {
-                                "已配对"
-                            } else {
-                                "未配对"
-                            },
-                            if device.online { "在线" } else { "离线" }
-                        )
-                        .into(),
+                        status: device.status().into(),
                         online: device.online,
                         paired: device.paired,
                     })
@@ -652,7 +661,7 @@ impl Page {
             !self.busy
                 && self
                     .selected()
-                    .is_some_and(|device| device.online && !device.paired),
+                    .is_some_and(|device| device.tailnet_online && !device.paired),
         );
         page.set_can_confirm(pair.is_some_and(|pair| pair.checking));
         page.set_can_cancel(pair.is_some_and(|pair| !pair.cancelled.load(Ordering::Acquire)));
@@ -662,5 +671,23 @@ impl Page {
 impl Drop for Page {
     fn drop(&mut self) {
         self.cancel_pairing();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sync_online;
+    use std::net::TcpListener;
+
+    #[test]
+    fn paired_device_requires_tailnet_and_a_running_sync_listener() -> std::io::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        assert!(sync_online(true, true, address));
+        assert!(!sync_online(false, true, address));
+        assert!(!sync_online(true, false, address));
+        drop(listener);
+        assert!(!sync_online(true, true, address));
+        Ok(())
     }
 }

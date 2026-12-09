@@ -1,0 +1,29 @@
+import { Theme } from "design.slint";
+import { HistoryBody } from "history.slint";
+
+export component QuickPanel inherits Rectangle {
+    background: Theme.canvas;
+    public function focus-search() { body.search-focus(); }
+    out property <length> history-list-height: body.actual-list-height;
+    body := HistoryBody {
+        x: 0;
+        y: 0;
+        compact: true;
+        width: parent.width;
+        height: parent.height;
+    }
+    Rectangle {
+        x: 0;
+        y: 0;
+        border-width: 1px;
+        border-color: Theme.quick-outline;
+    }
+    Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        border-width: 1px;
+        border-color: Theme.quick-inner-line;
+    }
+}

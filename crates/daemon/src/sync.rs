@@ -133,7 +133,7 @@ pub(super) fn online(status: &Status) -> Vec<Peer> {
         .collect()
 }
 
-fn endpoint(address: Ipv4Addr) -> SocketAddr {
+pub(super) fn endpoint(address: Ipv4Addr) -> SocketAddr {
     (address, DEFAULT_PORT).into()
 }
 

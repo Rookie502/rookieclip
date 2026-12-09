@@ -786,7 +786,6 @@ impl Desktop {
             }
             "close" => self.dismiss(),
             "settings" => self.open_settings(2),
-            "sync" => self.open_settings(1),
             "history" => {
                 self.target = None;
                 self.dismiss();

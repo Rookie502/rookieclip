@@ -1,6 +1,6 @@
 import { ManagerWindow, QuickWindow, Theme, HistoryUi, PreferencesUi, SyncUi, ClipRow, SettingRow, DeviceRow } from "../../crates/daemon/ui/main.slint";
 
-global PreviewClips {
+export global PreviewClips {
     public function show(clips: [ClipRow]) {
         HistoryUi.rows = clips;
         HistoryUi.selection = clips.length > 0 ? 0 : -1;

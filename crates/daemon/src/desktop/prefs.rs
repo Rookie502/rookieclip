@@ -50,6 +50,7 @@ enum Field {
     Short,
     Private,
     CloseAfterPaste,
+    CloseVisibleOnHotkey,
 }
 use Field::*;
 
@@ -122,6 +123,13 @@ const SPECS: &[Spec] = &[
         "快捷面板热键",
         platform::HOTKEY_EXAMPLE,
         Input::Text,
+    ),
+    Spec(
+        CloseVisibleOnHotkey,
+        GENERAL,
+        "可见时按快捷键收起",
+        "开启后，面板即使没有焦点，再按快捷键也会收起",
+        Input::Check,
     ),
     Spec(
         Appearance,
@@ -545,6 +553,7 @@ impl Page {
             CopyLatest => p.copy_latest_on_tray_open.to_string(),
             QuickClick => p.quick_click_to_copy.to_string(),
             CloseAfterPaste => p.close_quick_after_paste.to_string(),
+            CloseVisibleOnHotkey => p.close_visible_quick_on_hotkey.to_string(),
             Top => p.always_on_top.to_string(),
             SaveImages => p.save_images.to_string(),
             SaveFiles => p.save_files.to_string(),
@@ -637,6 +646,7 @@ impl Page {
                 CopyLatest => p.copy_latest_on_tray_open = checked,
                 QuickClick => p.quick_click_to_copy = checked,
                 CloseAfterPaste => p.close_quick_after_paste = checked,
+                CloseVisibleOnHotkey => p.close_visible_quick_on_hotkey = checked,
                 Top => p.always_on_top = checked,
                 SaveImages => p.save_images = checked,
                 SaveFiles => p.save_files = checked,

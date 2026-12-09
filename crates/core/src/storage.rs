@@ -1111,6 +1111,7 @@ mod tests {
             let preferences = Preferences {
                 copy_latest_on_tray_open: true,
                 quick_click_to_copy: true,
+                close_visible_quick_on_hotkey: true,
                 ui_scale_percent: 125,
                 quick_panel_size: Some((510, 590)),
                 history_entries: 1,

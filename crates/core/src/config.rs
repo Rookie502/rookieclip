@@ -49,6 +49,7 @@ pub struct Preferences {
     pub copy_latest_on_tray_open: bool,
     pub quick_click_to_copy: bool,
     pub close_quick_after_paste: bool,
+    pub close_visible_quick_on_hotkey: bool,
     pub always_on_top: bool,
     pub hotkey: String,
     pub appearance: Appearance,
@@ -83,6 +84,7 @@ impl Default for Preferences {
             copy_latest_on_tray_open: false,
             quick_click_to_copy: false,
             close_quick_after_paste: true,
+            close_visible_quick_on_hotkey: false,
             always_on_top: true,
             hotkey: defaults.quick_panel_hotkey,
             appearance: if cfg!(target_os = "macos") {
@@ -319,6 +321,7 @@ mod tests {
         assert_eq!(existing.quick_panel_size, None);
         assert!(!existing.quick_click_to_copy);
         assert!(existing.close_quick_after_paste);
+        assert!(!existing.close_visible_quick_on_hotkey);
         let preferences = Preferences {
             ignored_apps: vec![" Example.exe ".into(), "example.exe".into()],
             ignore_password_managers: true,

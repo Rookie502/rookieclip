@@ -357,24 +357,24 @@ def measure(executable, repetitions, idle_seconds, directory, private_desktop, e
         started = time.perf_counter()
         process = launch("--panel")
         try:
-            def find_shell():
-                return find(windows_on(desktop, process), lambda cls, _: cls in (
+            def find_shell(owner):
+                return find(windows_on(desktop, owner), lambda cls, _: cls in (
                     "RookieClip.Tray.v2", "RookieClip.Workspace.v1",
                 ))
 
-            def find_quick():
-                return find(windows_on(desktop, process), lambda cls, title:
+            def find_quick(owner):
+                return find(windows_on(desktop, owner), lambda cls, title:
                             title in ("RookieClip 快捷面板", "RookieClip · 快捷面板")
                             or (cls == "RookieClip.History.v1" and "快捷" in title))
 
-            shell = until(find_shell, process)
+            shell = until(lambda: find_shell(process), process)
             result["cold_to_receiver_ms"] = (time.perf_counter() - started) * 1000
             time.sleep(0.8)
             result["background"] = memory(process)
             if exercise:
                 send(shell, WM_APP + 27, 1, 0x0202)  # Explorer tray callback, WM_LBUTTONUP.
                 try:
-                    quick = until(lambda: (hwnd := find_quick()) and visible(hwnd) and hwnd, process, 2)
+                    quick = until(lambda: (hwnd := find_quick(process)) and visible(hwnd) and hwnd, process, 2)
                 except TimeoutError:
                     result["tray_toggle_verified"] = False
                 else:
@@ -385,7 +385,7 @@ def measure(executable, repetitions, idle_seconds, directory, private_desktop, e
             for step in range(repetitions):
                 began = time.perf_counter()
                 send(shell, WM_HOTKEY, 1)
-                quick = until(lambda: (hwnd := find_quick()) and visible(hwnd) and hwnd, process)
+                quick = until(lambda: (hwnd := find_quick(process)) and visible(hwnd) and hwnd, process)
                 times.append((time.perf_counter() - began) * 1000)
                 if step == 0:
                     time.sleep(0.25)
@@ -443,7 +443,7 @@ def measure(executable, repetitions, idle_seconds, directory, private_desktop, e
                 # Allow the normal history refresh worker to see the synthetic rows.
                 time.sleep(1.2)
                 send(shell, WM_HOTKEY, 1)
-                quick = until(lambda: (hwnd := find_quick()) and visible(hwnd) and hwnd, process)
+                quick = until(lambda: (hwnd := find_quick(process)) and visible(hwnd) and hwnd, process)
                 result["gpu_static"] = sample_gpu(process, quick, False)
                 result["gpu_scroll"] = sample_gpu(process, quick, True)
                 send(quick, WM_CLOSE)
@@ -454,6 +454,34 @@ def measure(executable, repetitions, idle_seconds, directory, private_desktop, e
                 result["exit_code"] = process.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 result["exit_code"] = "process still in tray after close"
+
+            if exercise:
+                if process.poll() is None:
+                    terminate(process.handle, 9)
+                    process.wait(timeout=5)
+                with closing(sqlite3.connect(database)) as connection, connection:
+                    row = connection.execute("SELECT json FROM preferences WHERE id = 1").fetchone()
+                    preferences = json.loads(row[0])
+                    preferences["close_visible_quick_on_hotkey"] = True
+                    connection.execute(
+                        "UPDATE preferences SET json = ? WHERE id = 1",
+                        (json.dumps(preferences),),
+                    )
+                restarted = launch("--panel")
+                try:
+                    shell = until(lambda: find_shell(restarted), restarted)
+                    send(shell, WM_HOTKEY, 1)
+                    quick = until(
+                        lambda: (hwnd := find_quick(restarted)) and visible(hwnd) and hwnd,
+                        restarted,
+                    )
+                    send(shell, WM_HOTKEY, 1)
+                    until(lambda: not visible(quick), restarted)
+                    result["close_visible_quick_on_hotkey_verified"] = True
+                    send(shell, WM_CLOSE, 1)
+                    restarted.wait(timeout=5)
+                finally:
+                    restarted.close()
         finally:
             process.close()
             if private_desktop:
@@ -469,7 +497,7 @@ def main():
     parser.add_argument("--idle-seconds", type=float, default=15)
     parser.add_argument("--private-desktop", action="store_true")
     parser.add_argument("--exercise-slint", action="store_true",
-                        help="also verify Slint resize hit-testing and saving the quick-click setting")
+                        help="also verify resizing, saving settings and closing a visible panel with the hotkey")
     parser.add_argument("--search-rows", type=int, default=0,
                         help="measure Chinese CLI search with this many synthetic rows")
     parser.add_argument("--gpu", action="store_true",

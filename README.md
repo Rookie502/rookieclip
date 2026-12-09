@@ -128,6 +128,8 @@ cargo run -p rookieclip-daemon -- --ui
 
 默认全局快捷键是 `Alt+V`，被占用时自动尝试 `Alt+Shift+V`。面板有焦点时按快捷键会收起面板，焦点在别处时按键会唤出面板并使其获得焦点。实际快捷键显示在历史窗口底部，也可在启动前用 `ROOKIECLIP_HOTKEY` 指定。面板在鼠标所在屏幕的右下角打开，每格滚轮滚动一条历史，细小的滚动量会累积。输入搜索词后用方向键或 Page Up／Page Down 选择，`Enter` 恢复原窗口焦点并粘贴，`Ctrl+Enter` 只复制，`Esc` 关闭。Windows 拒绝恢复焦点或注入键盘时，面板会提示手动粘贴。
 
+Windows 和 macOS 均可在「常规」开启「可见时按快捷键收起」。开启后，面板只要可见，再按快捷键就会收起。此选项默认关闭。
+
 ## Tailscale 双机剪贴板同步
 
 两台 Windows 登录 Tailscale 后，打开 RookieClip 的「同步」：

@@ -468,7 +468,6 @@ mod native_file_regression {
         let epoch = control.running_epoch().unwrap();
         let files =
             FileDrop::new(vec![std::env::temp_dir().join("clipboard-fixture.bin")]).unwrap();
-        let local_files = ClipboardContent::file_drop(files.clone());
         let incoming = ClipboardContent::plain("incoming test clipboard".into());
         let source = [17; 32];
 
@@ -488,7 +487,7 @@ mod native_file_regression {
         control.allow_replace_file_copy(&Capture {
             state: epoch,
             sequence: before,
-            content: local_files.clone(),
+            content: ClipboardContent::file_drop(files.clone()),
             application: None,
         });
         assert!(!apply_remote(
@@ -502,11 +501,11 @@ mod native_file_regression {
         control.allow_replace_file_copy(&Capture {
             state: epoch,
             sequence: before,
-            content: local_files.clone(),
+            content: ClipboardContent::file_drop(files.clone()),
             application: None,
         });
         assert!(apply_remote(
-            &local_files,
+            &ClipboardContent::file_drop(files),
             &source,
             3,
             &control,

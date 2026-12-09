@@ -1,5 +1,6 @@
 """Verify the normal tray shell on a disposable Windows runner."""
 from contextlib import closing, ExitStack
+import ctypes
 import importlib.util
 import os
 from pathlib import Path
@@ -70,14 +71,18 @@ def main():
                 def expect(private, dark):
                     marker = f"verified tray appearance private={str(private).lower()} dark={str(dark).lower()}".encode()
                     wait_for(lambda: marker in log.read_bytes(), process)
+                def theme_message(message):
+                    result = ctypes.c_size_t()
+                    if not win.send_timeout(shell, message, 0, 0, 0x0002, 3000, ctypes.byref(result)):
+                        raise ctypes.WinError(ctypes.get_last_error())
                 expect(False, False)
                 winreg.SetValueEx(key, theme, 0, winreg.REG_DWORD, 0)
-                win.send(shell, 0x001A)
+                theme_message(0x001A)
                 expect(False, True)
                 win.send(shell, win.WM_APP + 27, 1, 0x0202)
                 expect(True, True)
                 winreg.SetValueEx(key, theme, 0, winreg.REG_DWORD, 1)
-                win.send(shell, 0x031A)
+                theme_message(0x031A)
                 expect(True, False)
                 print("Explorer accepted all four live tray icon states; the application's appearance stayed fixed.")
             finally:

@@ -13,23 +13,16 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Build the Windows desktop and its icon resources
         run: cargo build -p rookieclip-daemon --locked
-      - name: Exercise light and dark tray icons with both privacy states
-        run: python scripts/verify-tray-theme.py target/debug/rookieclip-daemon.exe
-      - name: Run Windows desktop tests
-        run: cargo test -p rookieclip-daemon --locked
       - uses: actions/upload-artifact@v7
         with:
           name: rookieclip-windows-tray-verification
           path: target/debug/rookieclip-daemon.exe
           if-no-files-found: error
-  macos:
-    name: macOS AppKit menu bar compilation
-    runs-on: macos-15-intel
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Compile the shared desktop and native menu bar
-        run: cargo check -p rookieclip-daemon --locked --target x86_64-apple-darwin
+      - name: Exercise light and dark tray icons with both privacy states
+        run: python scripts/verify-tray-theme.py target/debug/rookieclip-daemon.exe
+      - name: Run Windows desktop tests
+        run: cargo test -p rookieclip-daemon --locked

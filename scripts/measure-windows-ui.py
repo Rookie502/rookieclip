@@ -533,10 +533,20 @@ def measure(executable, repetitions, idle_seconds, directory, private_desktop, e
                     background = launch("--panel")
                     try:
                         shell = until(lambda: find_shell(background), background)
+
+                        def visible_rookieclip_windows():
+                            quick = find_quick(background)
+                            return {
+                                hwnd for hwnd, (_, title) in windows_on(desktop, background).items()
+                                if (hwnd == quick or title == "RookieClip") and visible(hwnd)
+                            }
+
+                        previously_visible = visible_rookieclip_windows()
                         send(shell, WM_APP + 27, 1, 0x0202)
                         until(lambda: clipboard_text() == latest, background)
-                        if any(visible(hwnd) for hwnd in windows_on(desktop, background)):
-                            raise AssertionError("status icon copy opened a visible window")
+                        time.sleep(0.2)
+                        if visible_rookieclip_windows() != previously_visible:
+                            raise AssertionError("status icon copy changed the visible RookieClip windows")
                         result["tray_copy_latest_verified"] = True
                         send(shell, WM_CLOSE, 1)
                         background.wait(timeout=5)

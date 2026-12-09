@@ -97,7 +97,7 @@ jobs:
               throw 'Windows shell did not expose the tray icon to the copy test'
             }
           }
-          Write-Host 'Tray click copied the newest entry without opening a window.'
+          Write-Host 'Tray click copied the newest entry without changing the visible RookieClip windows.'
 
       - name: Package Windows x64 portable ZIP
         id: windows-portable

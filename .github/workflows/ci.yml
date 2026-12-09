@@ -217,12 +217,15 @@ jobs:
           done
           cat "$smoke/desktop.log"
           grep -q 'desktop initialized.*menu=true.*hotkey_ready=true' "$smoke/desktop.log"
-          printf 'RookieClip 试运行剪贴板\n' | pbcopy
-          for attempt in {1..10}; do
-            if "$desktop" --history | grep -q '试运行剪贴板'; then break; fi
+          for attempt in {1..15}; do
+            printf 'RookieClip 试运行剪贴板 %s\n' "$attempt" | pbcopy
             sleep 1
+            if "$desktop" --history | grep -q '试运行剪贴板'; then break; fi
           done
-          "$desktop" --history | grep -q '试运行剪贴板'
+          if ! "$desktop" --history | grep -q '试运行剪贴板'; then
+            cat "$smoke/desktop.log"
+            exit 1
+          fi
           mkdir -p target/ui-previews
           screencapture -x target/ui-previews/rookieclip-macos-quick.png || true
           "$desktop" --ui

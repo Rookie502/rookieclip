@@ -482,6 +482,7 @@ def measure(executable, repetitions, idle_seconds, directory, private_desktop, e
                     if result["tray_toggle_verified"]:
                         send(shell, WM_APP + 27, 1, 0x0202)
                         until(lambda: profile_value(database, "private_mode") is True, restarted)
+                        time.sleep(0.1)  # Let the desktop process the save reply before the second click.
                         send(shell, WM_APP + 27, 1, 0x0202)
                         until(lambda: profile_value(database, "private_mode") is False, restarted)
                         result["tray_private_toggle_verified"] = True

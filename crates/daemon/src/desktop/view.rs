@@ -1,5 +1,7 @@
 //! History model shared by the management window and the quick panel.
 
+#[cfg(target_os = "macos")]
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -61,6 +63,8 @@ impl Model for Rows {
 pub struct View {
     surface: Surface,
     rows: Rc<Rows>,
+    #[cfg(target_os = "macos")]
+    pending_show: Cell<Option<bool>>,
 }
 
 impl View {
@@ -78,7 +82,12 @@ impl View {
             notify: ModelNotify::default(),
             cache,
         });
-        let view = Self { surface, rows };
+        let view = Self {
+            surface,
+            rows,
+            #[cfg(target_os = "macos")]
+            pending_show: Cell::new(None),
+        };
         view.ui().set_rows(view.rows.clone().into());
         view
     }
@@ -106,25 +115,54 @@ impl View {
             tracing::warn!(%error, "could not show RookieClip window");
             return;
         }
+        #[cfg(windows)]
+        self.apply_show(self.handle(), active);
+        #[cfg(target_os = "macos")]
+        {
+            self.pending_show.set(Some(active));
+            self.finish_show();
+        }
+    }
+
+    fn apply_show(&self, handle: platform::WindowHandle, active: bool) {
         if active {
-            platform::activate(self.handle());
+            platform::activate(handle);
             match &self.surface {
                 Surface::Manager(window) => window.invoke_focus_search(),
                 Surface::Quick(window) => window.invoke_focus_search(),
             };
         } else {
-            platform::show_inactive(self.handle());
+            platform::show_inactive(handle);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn finish_show(&self) {
+        if let (Some(active), Ok(handle)) =
+            (self.pending_show.get(), platform::handle(self.window()))
+        {
+            self.pending_show.set(None);
+            self.apply_show(handle, active);
         }
     }
 
     pub fn hide(&self) {
+        #[cfg(target_os = "macos")]
+        self.pending_show.set(None);
         if let Err(error) = self.window().hide() {
             tracing::warn!(%error, "could not hide RookieClip window");
         }
     }
 
     pub fn visible(&self) -> bool {
-        platform::visible(self.handle())
+        #[cfg(windows)]
+        {
+            platform::visible(self.handle())
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.window().is_visible()
+        }
     }
 
     pub fn visible_history(&self) -> bool {

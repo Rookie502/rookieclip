@@ -10,7 +10,7 @@
 typedef void (*DesktopEvent)(void *, uint32_t);
 
 enum {
-    RcHotkey, RcTrayOpen, RcSettings, RcStartup, RcQuit, RcQuickSize, RcExit,
+    RcHotkey, RcTrayOpen, RcSettings, RcStartup, RcQuit, RcQuickSize, RcExit, RcReopen,
 };
 
 @interface RCDesktopShell : NSObject
@@ -21,6 +21,7 @@ enum {
 @property (nonatomic, strong) NSMenuItem *startup;
 @property (nonatomic) EventHandlerRef eventHandler;
 @property (nonatomic) EventHotKeyRef hotkey;
+@property (nonatomic) BOOL hotkeyPressed;
 @end
 
 @implementation RCDesktopShell
@@ -29,7 +30,8 @@ enum {
 }
 
 - (void)click:(NSStatusBarButton *)button {
-    if (NSApp.currentEvent.type == NSEventTypeRightMouseUp) {
+    NSEvent *event = NSApp.currentEvent;
+    if (event.type == NSEventTypeRightMouseUp || (event.modifierFlags & NSEventModifierFlagControl)) {
         [self.menu popUpMenuPositioningItem:nil atLocation:NSZeroPoint inView:button];
     } else {
         [self emit:RcTrayOpen];
@@ -47,6 +49,10 @@ enum {
 - (void)terminating:(NSNotification *)notice {
     [self emit:RcExit];
 }
+
+- (void)reopen:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply {
+    [self emit:RcReopen];
+}
 @end
 
 static OSStatus hotkey_event(EventHandlerCallRef next, EventRef event, void *context) {
@@ -57,7 +63,12 @@ static OSStatus hotkey_event(EventHandlerCallRef next, EventRef event, void *con
         return eventNotHandledErr;
     }
     RCDesktopShell *shell = (__bridge RCDesktopShell *)context;
-    [shell emit:RcHotkey];
+    if (GetEventKind(event) == kEventHotKeyReleased) {
+        shell.hotkeyPressed = NO;
+    } else if (!shell.hotkeyPressed) {
+        shell.hotkeyPressed = YES;
+        [shell emit:RcHotkey];
+    }
     return noErr;
 }
 
@@ -97,14 +108,20 @@ void *rc_desktop_create(DesktopEvent event, void *context) {
         }
     }
 
-    EventTypeSpec pressed = {kEventClassKeyboard, kEventHotKeyPressed};
+    EventTypeSpec keys[] = {
+        {kEventClassKeyboard, kEventHotKeyPressed},
+        {kEventClassKeyboard, kEventHotKeyReleased},
+    };
     EventHandlerRef handler = NULL;
-    if (InstallEventHandler(GetApplicationEventTarget(), hotkey_event, 1, &pressed,
+    if (InstallEventHandler(GetApplicationEventTarget(), hotkey_event, 2, keys,
                             (__bridge void *)shell, &handler) == noErr) {
         shell.eventHandler = handler;
     }
     [NSNotificationCenter.defaultCenter addObserver:shell selector:@selector(terminating:)
         name:NSApplicationWillTerminateNotification object:NSApp];
+    [NSAppleEventManager.sharedAppleEventManager setEventHandler:shell
+        andSelector:@selector(reopen:reply:)
+        forEventClass:kCoreEventClass andEventID:kAEReopenApplication];
     return (__bridge_retained void *)shell;
 }
 
@@ -114,6 +131,7 @@ void rc_desktop_clear_hotkey(void *opaque) {
         UnregisterEventHotKey(shell.hotkey);
         shell.hotkey = NULL;
     }
+    shell.hotkeyPressed = NO;
 }
 
 void rc_desktop_destroy(void *opaque) {
@@ -122,6 +140,8 @@ void rc_desktop_destroy(void *opaque) {
     if (shell.eventHandler) {
         RemoveEventHandler(shell.eventHandler);
     }
+    [NSAppleEventManager.sharedAppleEventManager
+        removeEventHandlerForEventClass:kCoreEventClass andEventID:kAEReopenApplication];
     [NSNotificationCenter.defaultCenter removeObserver:shell];
     if (shell.item) {
         [NSStatusBar.systemStatusBar removeStatusItem:shell.item];

@@ -173,6 +173,8 @@ pub(super) fn run(
         quick_wheel: wheel::QuickWheel::default(),
         #[cfg(windows)]
         quick_frame: platform::WindowHandle::default(),
+        #[cfg(target_os = "macos")]
+        quick_needs_position: false,
         quick_size: initial.quick_panel_size.unwrap_or(QUICK_DEFAULT),
         quick_requested: None,
         shared,
@@ -553,6 +555,8 @@ struct Desktop {
     quick_wheel: wheel::QuickWheel,
     #[cfg(windows)]
     quick_frame: platform::WindowHandle,
+    #[cfg(target_os = "macos")]
+    quick_needs_position: bool,
     quick_requested: Option<QuickOpen>,
     quick_size: (i32, i32),
     shared: SharedPreferences,
@@ -616,6 +620,8 @@ impl Desktop {
             workspace::Event::TrayOpen => self.toggle_tray_panel(),
             #[cfg(target_os = "macos")]
             workspace::Event::Command(command) => self.tray_command(command),
+            #[cfg(target_os = "macos")]
+            workspace::Event::Reopen => self.open_quick(QuickOpen::Show),
             workspace::Event::Exit => {
                 let _ = slint::quit_event_loop();
             }
@@ -763,10 +769,8 @@ impl Desktop {
         }
         #[cfg(target_os = "macos")]
         {
-            if let Err(error) = self.shell.configure_quick(hwnd) {
-                tracing::warn!(%error, "could not configure quick panel resize");
-            }
-            platform::position_quick(pane.view.window(), self.quick_size);
+            self.quick_needs_position = true;
+            self.place_quick_when_ready();
         }
         focus::activate_panel(hwnd, current);
         if let Some(clipboard_sequence) = clipboard_sequence {
@@ -979,10 +983,16 @@ impl Desktop {
             self.event(event);
         }
         #[cfg(target_os = "macos")]
-        self.shell.update_startup_menu(
-            self.shared.read().unwrap().start_on_login,
-            self.preferences.startup_available(),
-        );
+        {
+            self.place_quick_when_ready();
+            for pane in &self.panes {
+                pane.view.finish_show();
+            }
+            self.shell.update_startup_menu(
+                self.shared.read().unwrap().start_on_login,
+                self.preferences.startup_available(),
+            );
+        }
         let now = Instant::now();
         if self.selecting.is_none()
             && self.restoring.is_none()
@@ -1045,6 +1055,25 @@ impl Desktop {
                 self.open_quick(open);
             }
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn place_quick_when_ready(&mut self) {
+        let view = &self.panes[QUICK].view;
+        if !view.visible() {
+            self.quick_needs_position = false;
+        }
+        if !self.quick_needs_position {
+            return;
+        }
+        let Ok(handle) = platform::handle(view.window()) else {
+            return;
+        };
+        self.quick_needs_position = false;
+        if let Err(error) = self.shell.configure_quick(handle) {
+            tracing::warn!(%error, "could not configure quick panel resize");
+        }
+        platform::position_quick(view.window(), self.quick_size);
     }
 
     fn apply_preferences(&mut self) {
@@ -1402,6 +1431,8 @@ mod tests {
                 key: u32::from(b'V')
             }
         );
+        assert_eq!(parse_hotkey("Option+V")?, parse_hotkey("Alt+V")?);
+        assert_eq!(parse_hotkey("⌥+⇧+V")?, parse_hotkey("Alt+Shift+V")?);
         assert!(parse_hotkey("V").is_err());
         assert!(parse_hotkey("Alt+Alt+V").is_err());
         Ok(())

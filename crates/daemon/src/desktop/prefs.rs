@@ -49,6 +49,7 @@ enum Field {
     Duplicates,
     Short,
     Private,
+    CloseAfterPaste,
 }
 use Field::*;
 
@@ -92,6 +93,13 @@ const SPECS: &[Spec] = &[
         GENERAL,
         "单击条目后复制并收起",
         "在快捷面板里单击条目，复制成功后收起面板",
+        Input::Check,
+    ),
+    Spec(
+        CloseAfterPaste,
+        GENERAL,
+        "粘贴后收起快捷面板",
+        "按 Enter 粘贴成功后收起面板",
         Input::Check,
     ),
     Spec(
@@ -536,6 +544,7 @@ impl Page {
             Hidden => p.start_hidden.to_string(),
             CopyLatest => p.copy_latest_on_tray_open.to_string(),
             QuickClick => p.quick_click_to_copy.to_string(),
+            CloseAfterPaste => p.close_quick_after_paste.to_string(),
             Top => p.always_on_top.to_string(),
             SaveImages => p.save_images.to_string(),
             SaveFiles => p.save_files.to_string(),
@@ -556,10 +565,10 @@ impl Page {
             Hotkey => platform::editable_hotkey(&p.hotkey),
             Apps => p.ignored_apps.join(", "),
             UiScale => format!("{}%", p.ui_scale_percent),
-            Appearance => if p.appearance == ColorMode::Dark {
-                "深色"
-            } else {
-                "浅色"
+            Appearance => match p.appearance {
+                ColorMode::Light => "浅色",
+                ColorMode::Dark => "深色",
+                ColorMode::System => "跟随系统",
             }
             .into(),
             Accent => ACCENTS
@@ -574,7 +583,13 @@ impl Page {
                 .filter(|spec| spec.1 == self.section)
                 .map(|&Spec(field, section, label, description, input)| {
                     let options: Vec<SharedString> = match input {
-                        Input::Appearance => vec!["浅色".into(), "深色".into()],
+                        Input::Appearance => {
+                            let mut options = vec!["浅色".into(), "深色".into()];
+                            if cfg!(target_os = "macos") || p.appearance == ColorMode::System {
+                                options.push("跟随系统".into());
+                            }
+                            options
+                        }
                         Input::Accent => ACCENTS.iter().map(|(label, _)| (*label).into()).collect(),
                         Input::Scale => scales(),
                         _ => Vec::new(),
@@ -613,11 +628,15 @@ impl Page {
                     .parse::<u32>()
                     .map_err(|_| io::Error::other(format!("{}需要填写整数", row.label)))
             };
-            match SPECS[row.id as usize].0 {
+            let Some(field) = SPECS.iter().find(|spec| spec.0 as i32 == row.id) else {
+                continue;
+            };
+            match field.0 {
                 Login => p.start_on_login = checked,
                 Hidden => p.start_hidden = checked,
                 CopyLatest => p.copy_latest_on_tray_open = checked,
                 QuickClick => p.quick_click_to_copy = checked,
+                CloseAfterPaste => p.close_quick_after_paste = checked,
                 Top => p.always_on_top = checked,
                 SaveImages => p.save_images = checked,
                 SaveFiles => p.save_files = checked,
@@ -653,11 +672,11 @@ impl Page {
                         .unwrap_or(DEFAULT_UI_SCALE)
                 }
                 Appearance => {
-                    p.appearance = if row.choice == 1 {
-                        ColorMode::Dark
-                    } else {
-                        ColorMode::Light
-                    }
+                    p.appearance = match row.choice {
+                        1 => ColorMode::Dark,
+                        2 => ColorMode::System,
+                        _ => ColorMode::Light,
+                    };
                 }
                 Accent => p.accent_rgb = ACCENTS[row.choice as usize].1,
             }

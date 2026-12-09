@@ -123,7 +123,7 @@ export component QuickWindow inherits Window {
     preferred-height: 552px;
     min-width: 310px;
     min-height: 270px;
-    no-frame: true;
+    no-frame: !Theme.macos;
     always-on-top: true;
     public function focus-search() { panel.focus-search(); }
     private property <bool> dark: Theme.dark;

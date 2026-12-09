@@ -53,7 +53,9 @@ rookieclip/
 
 打开 `.dmg`，将 `RookieClip.app` 拖到映像里的「Applications（应用程序）」快捷方式，再从「应用程序」打开 RookieClip。Apple 芯片选择 `arm64`，Intel 芯片选择 `x86_64`。 [GitHub Releases](https://github.com/Rookie502/rookieclip/releases)
 
-打开后可从菜单栏图标进入快捷面板和设置。默认按 `⌥ Option+V` 唤出面板，冲突时尝试 `⌥ Option+⇧ Shift+V`。用方向键选择后按 `Enter` 粘回原应用，或按 `⌘+Enter` 只复制。第一次使用自动粘贴时，macOS 会请求辅助功能权限。选择手动粘贴时可直接按 `⌘+V`。
+打开后可从菜单栏图标进入快捷面板和设置。默认按 `⌥ Option+V` 打开或收起面板，冲突时尝试 `⌥ Option+⇧ Shift+V`。用方向键选择后按 `Enter` 粘回原应用，或按 `⌘+Enter` 只复制。粘贴成功后默认收起面板，可在「常规」关闭「粘贴后收起快捷面板」。第一次使用自动粘贴时，macOS 会请求辅助功能权限。选择手动粘贴时可直接按 `⌘+V`。
+
+Mac 快捷面板使用系统圆角。新配置的外观默认跟随 macOS；在「常规 → 主题」可选「跟随系统」「浅色」或「深色」。
 
 历史主窗口与 Windows 版使用相同的历史、同步和设置界面。登录启动使用 macOS 的登录项，需 macOS 13 或更新版本。使用便携 ZIP 时，在解压目录运行 `./rookieclip-daemon --ui` 打开主窗口，或使用 `--popup` 打开快捷面板和 `--panel` 从菜单栏启动。
 

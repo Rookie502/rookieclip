@@ -36,6 +36,7 @@ pub enum Appearance {
     #[default]
     Light,
     Dark,
+    System,
 }
 
 /// Preferences persisted on this device. Limits are validated before they reach
@@ -47,6 +48,7 @@ pub struct Preferences {
     pub start_hidden: bool,
     pub copy_latest_on_tray_open: bool,
     pub quick_click_to_copy: bool,
+    pub close_quick_after_paste: bool,
     pub always_on_top: bool,
     pub hotkey: String,
     pub appearance: Appearance,
@@ -80,9 +82,14 @@ impl Default for Preferences {
             start_hidden: false,
             copy_latest_on_tray_open: false,
             quick_click_to_copy: false,
+            close_quick_after_paste: true,
             always_on_top: true,
             hotkey: defaults.quick_panel_hotkey,
-            appearance: Appearance::Light,
+            appearance: if cfg!(target_os = "macos") {
+                Appearance::System
+            } else {
+                Appearance::Light
+            },
             accent_rgb: 0x0d6968,
             ui_scale_percent: DEFAULT_UI_SCALE,
             quick_panel_size: None,
@@ -311,6 +318,7 @@ mod tests {
         assert_eq!(existing.ui_scale_percent, 90);
         assert_eq!(existing.quick_panel_size, None);
         assert!(!existing.quick_click_to_copy);
+        assert!(existing.close_quick_after_paste);
         let preferences = Preferences {
             ignored_apps: vec![" Example.exe ".into(), "example.exe".into()],
             ignore_password_managers: true,

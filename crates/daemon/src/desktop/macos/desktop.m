@@ -11,7 +11,10 @@ typedef void (*DesktopEvent)(void *, uint32_t);
 
 enum {
     RcHotkey, RcTrayOpen, RcSettings, RcStartup, RcQuit, RcQuickSize, RcExit, RcReopen,
+    RcAppearanceChanged,
 };
+
+static char appearance_context;
 
 @interface RCDesktopShell : NSObject
 @property (nonatomic) DesktopEvent event;
@@ -53,6 +56,16 @@ enum {
 - (void)reopen:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply {
     [self emit:RcReopen];
 }
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
+                       change:(NSDictionary<NSKeyValueChangeKey, id> *)change
+                      context:(void *)context {
+    if (context == &appearance_context) {
+        [self emit:RcAppearanceChanged];
+    } else {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+    }
+}
 @end
 
 static OSStatus hotkey_event(EventHandlerCallRef next, EventRef event, void *context) {
@@ -74,6 +87,26 @@ static OSStatus hotkey_event(EventHandlerCallRef next, EventRef event, void *con
 
 void rc_desktop_prepare(void) {
     [NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyAccessory];
+}
+
+void rc_desktop_set_appearance(uint32_t mode) {
+    NSString *name = mode == 1 ? NSAppearanceNameAqua :
+                     mode == 2 ? NSAppearanceNameDarkAqua : nil;
+    if (name) {
+        if (![NSApp.appearance.name isEqualToString:name]) {
+            NSApp.appearance = [NSAppearance appearanceNamed:name];
+        }
+    } else if (NSApp.appearance) {
+        NSApp.appearance = nil;
+    }
+}
+
+bool rc_desktop_effective_dark(void) {
+    @autoreleasepool {
+        return [[NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:
+                 @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]]
+                isEqualToString:NSAppearanceNameDarkAqua];
+    }
 }
 
 void *rc_desktop_create(DesktopEvent event, void *context) {
@@ -119,6 +152,7 @@ void *rc_desktop_create(DesktopEvent event, void *context) {
     }
     [NSNotificationCenter.defaultCenter addObserver:shell selector:@selector(terminating:)
         name:NSApplicationWillTerminateNotification object:NSApp];
+    [NSApp addObserver:shell forKeyPath:@"effectiveAppearance" options:0 context:&appearance_context];
     [NSAppleEventManager.sharedAppleEventManager setEventHandler:shell
         andSelector:@selector(reopen:reply:)
         forEventClass:kCoreEventClass andEventID:kAEReopenApplication];
@@ -142,6 +176,7 @@ void rc_desktop_destroy(void *opaque) {
     }
     [NSAppleEventManager.sharedAppleEventManager
         removeEventHandlerForEventClass:kCoreEventClass andEventID:kAEReopenApplication];
+    [NSApp removeObserver:shell forKeyPath:@"effectiveAppearance" context:&appearance_context];
     [NSNotificationCenter.defaultCenter removeObserver:shell];
     if (shell.item) {
         [NSStatusBar.systemStatusBar removeStatusItem:shell.item];
@@ -217,7 +252,17 @@ bool rc_desktop_watch_quick_size(void *opaque, void *view) {
         return false;
     }
     RCDesktopShell *shell = (__bridge RCDesktopShell *)opaque;
-    window.styleMask |= NSWindowStyleMaskResizable;
+    window.styleMask |= NSWindowStyleMaskTitled | NSWindowStyleMaskFullSizeContentView |
+                        NSWindowStyleMaskResizable;
+    window.titleVisibility = NSWindowTitleHidden;
+    window.titlebarAppearsTransparent = YES;
+    if (@available(macOS 11.0, *)) {
+        window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
+    }
+    [window standardWindowButton:NSWindowCloseButton].hidden = YES;
+    [window standardWindowButton:NSWindowMiniaturizeButton].hidden = YES;
+    [window standardWindowButton:NSWindowZoomButton].hidden = YES;
+    window.hasShadow = YES;
     [NSNotificationCenter.defaultCenter removeObserver:shell
         name:NSWindowDidEndLiveResizeNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:shell selector:@selector(resized:)
@@ -287,21 +332,20 @@ void rc_desktop_position(void *view, int32_t width, int32_t height) {
     }
     NSRect work = screen.visibleFrame;
     const CGFloat margin = 18.0;
-    [window setContentSize:NSMakeSize(MAX(1, MIN(width, NSWidth(work) - margin * 2)),
-                                     MAX(1, MIN(height, NSHeight(work) - margin * 2)))];
-    NSRect frame = window.frame;
-    frame.origin.x = MAX(NSMinX(work), NSMaxX(work) - NSWidth(frame) - margin);
-    frame.origin.y = NSMinY(work) + margin;
-    [window setFrameOrigin:frame.origin];
+    CGFloat frameWidth = MAX(1, MIN(width, NSWidth(work) - margin * 2));
+    CGFloat frameHeight = MAX(1, MIN(height, NSHeight(work) - margin * 2));
+    NSRect frame = NSMakeRect(NSMaxX(work) - frameWidth - margin, NSMinY(work) + margin,
+                             frameWidth, frameHeight);
+    [window setFrame:frame display:YES];
 }
 
 bool rc_desktop_size(void *view, int32_t *width, int32_t *height) {
-    NSView *content = window_for(view).contentView;
-    if (!content) {
+    NSWindow *window = window_for(view);
+    if (!window) {
         return false;
     }
-    *width = (int32_t)NSWidth(content.bounds);
-    *height = (int32_t)NSHeight(content.bounds);
+    *width = (int32_t)NSWidth(window.frame);
+    *height = (int32_t)NSHeight(window.frame);
     return true;
 }
 

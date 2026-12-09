@@ -1,6 +1,6 @@
 //! Windows integration for the Slint windows and the background tray receiver.
 
-use rookieclip_core::config::Preferences;
+use rookieclip_core::config::{Appearance, Preferences};
 use std::io;
 use std::mem::size_of;
 use windows::core::{w, PCWSTR};
@@ -48,6 +48,10 @@ pub(super) fn prepare() {
             }
         }
     }
+}
+
+pub(super) fn apply_appearance(appearance: Appearance) -> bool {
+    appearance == Appearance::Dark
 }
 
 pub(super) fn handle(window: &slint::Window) -> io::Result<WindowHandle> {

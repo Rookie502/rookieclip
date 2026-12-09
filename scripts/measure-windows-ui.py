@@ -313,7 +313,7 @@ def exercise_setting(window, database, process, directory):
     width, height = client.right / scale, client.bottom / scale
     click(60, 137)  # 常规
     screenshot(window, directory / "general-before.png")
-    click(width - 55, 274)  # 单击条目后复制并收起
+    click(width - 55, 322)  # 单击条目后复制并收起，位于托盘单击动作下一组。
     click(width - 42, height - 29)  # 保存设置
     screenshot(window, directory / "general-after.png")
     until(lambda: profile_value(database, "quick_click_to_copy") is True, process, 3)
@@ -463,6 +463,7 @@ def measure(executable, repetitions, idle_seconds, directory, private_desktop, e
                     row = connection.execute("SELECT json FROM preferences WHERE id = 1").fetchone()
                     preferences = json.loads(row[0])
                     preferences["close_visible_quick_on_hotkey"] = True
+                    preferences["tray_click_action"] = "toggle_private"
                     connection.execute(
                         "UPDATE preferences SET json = ? WHERE id = 1",
                         (json.dumps(preferences),),
@@ -478,6 +479,12 @@ def measure(executable, repetitions, idle_seconds, directory, private_desktop, e
                     send(shell, WM_HOTKEY, 1)
                     until(lambda: not visible(quick), restarted)
                     result["close_visible_quick_on_hotkey_verified"] = True
+                    if result["tray_toggle_verified"]:
+                        send(shell, WM_APP + 27, 1, 0x0202)
+                        until(lambda: profile_value(database, "private_mode") is True, restarted)
+                        send(shell, WM_APP + 27, 1, 0x0202)
+                        until(lambda: profile_value(database, "private_mode") is False, restarted)
+                        result["tray_private_toggle_verified"] = True
                     send(shell, WM_CLOSE, 1)
                     restarted.wait(timeout=5)
                 finally:

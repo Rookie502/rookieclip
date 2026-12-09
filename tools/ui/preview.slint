@@ -12,10 +12,12 @@ export global PreviewClips {
 
 export component PreviewManager inherits ManagerWindow {
     in property <bool> preview-dark;
+    in property <color> preview-accent: #16736e;
     in property <int> preview-page;
     in property <[ClipRow]> clips;
     in property <[SettingRow]> fields;
     in property <[DeviceRow]> devices;
+    in property <string> settings-status;
     in property <string> preview-path: "C:/Users/Preview/AppData/Local/RookieClip";
     in property <string> capacity: "236 MiB / 256 MiB";
     in property <float> usage: 0.92;
@@ -23,10 +25,18 @@ export component PreviewManager inherits ManagerWindow {
     in property <string> count: "168 / 200 条";
     in property <float> count-usage: 0.84;
     changed preview-dark => { Theme.dark = root.preview-dark; }
+    changed preview-accent => { Theme.accent = root.preview-accent; }
     changed preview-page => { root.section = root.preview-page; }
     changed clips => { PreviewClips.show(root.clips); }
     changed fields => { PreferencesUi.fields = root.fields; }
-    changed devices => { SyncUi.devices = root.devices; }
+    changed devices => {
+        SyncUi.devices = root.devices;
+        SyncUi.can-pull-settings = root.devices.length > 0;
+        SyncUi.can-push-settings = root.devices.length > 0;
+        SyncUi.can-manage = root.devices.length > 0;
+        SyncUi.selection = root.devices.length > 0 ? 0 : -1;
+    }
+    changed settings-status => { SyncUi.settings-status = root.settings-status; }
     changed preview-path => { PreferencesUi.data-path = root.preview-path; }
     changed capacity => { PreferencesUi.content-value = root.capacity; }
     changed usage => { PreferencesUi.content-fraction = root.usage; }
@@ -36,6 +46,7 @@ export component PreviewManager inherits ManagerWindow {
     init => {
         root.section = root.preview-page;
         Theme.dark = root.preview-dark;
+        Theme.accent = root.preview-accent;
         PreviewClips.show(root.clips);
         HistoryUi.status = "本机历史  ·  Alt+V";
         PreferencesUi.fields = root.fields;
@@ -49,25 +60,31 @@ export component PreviewManager inherits ManagerWindow {
         PreferencesUi.version = "0.1.0-alpha.7";
         PreferencesUi.data-path = root.preview-path;
         SyncUi.devices = root.devices;
+        SyncUi.can-pull-settings = root.devices.length > 0;
+        SyncUi.can-push-settings = root.devices.length > 0;
+        SyncUi.settings-status = root.settings-status;
         SyncUi.local = "台式机  ·  100.64.0.12";
         SyncUi.status = "正在监听      TCP 47820";
-        SyncUi.activity = "最近从 ThinkBook14 收到剪贴板";
+        SyncUi.activity = root.devices.length > 0 ? "最近从 ThinkBook14 收到剪贴板" : "";
         SyncUi.syncing = true;
         SyncUi.toggle-label = "关闭同步";
         SyncUi.can-toggle = true;
-        SyncUi.selection = 0;
+        SyncUi.selection = root.devices.length > 0 ? 0 : -1;
         SyncUi.alias = "ThinkBook14";
-        SyncUi.can-manage = true;
+        SyncUi.can-manage = root.devices.length > 0;
     }
 }
 
 export component PreviewQuick inherits QuickWindow {
     in property <bool> preview-dark;
+    in property <color> preview-accent: #16736e;
     in property <[ClipRow]> clips;
     changed preview-dark => { Theme.dark = root.preview-dark; }
+    changed preview-accent => { Theme.accent = root.preview-accent; }
     changed clips => { PreviewClips.show(root.clips); }
     init => {
         Theme.dark = root.preview-dark;
+        Theme.accent = root.preview-accent;
         PreviewClips.show(root.clips);
         HistoryUi.status = "↑ ↓ 选择   Enter 粘贴   Esc 关闭";
     }

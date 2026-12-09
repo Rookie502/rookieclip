@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -34,9 +34,9 @@ use self::assets::{Cache, Key, Visual};
 use self::focus::Target;
 use self::instance::Instance;
 use self::view::View;
-use crate::SharedPreferences;
+use crate::{PreferenceState, SharedPreferences};
 use rookieclip_core::clipboard;
-use rookieclip_core::config::Preferences;
+use rookieclip_core::config::{Preferences, TrayClickAction};
 use rookieclip_core::storage::{ClipOrigin, History, HistoryAction, HistoryEntry};
 use slint::{CloseRequestResponse, ComponentHandle, SharedString, Timer, TimerMode};
 
@@ -61,13 +61,14 @@ pub(super) fn run(
     };
     platform::prepare();
     let initial = History::preferences(&path)?;
-    let shared = Arc::new(RwLock::new(initial.clone()));
+    let shared = Arc::new(PreferenceState::new(initial.clone()));
     let override_hotkey = std::env::var("ROOKIECLIP_HOTKEY").ok();
     let mut hotkey = override_hotkey
         .clone()
         .unwrap_or_else(|| initial.hotkey.clone());
     let parsed = parse_hotkey(&hotkey)?;
     let mut shell = workspace::Shell::new()?;
+    shell.set_private_mode(initial.private_mode);
     let manager = ManagerWindow::new()?;
     let quick = QuickWindow::new()?;
     let visuals = Rc::new(RefCell::new(Cache::new()));
@@ -91,7 +92,7 @@ pub(super) fn run(
     if !hotkey_ready {
         tracing::warn!(%hotkey, "global hotkey unavailable; set ROOKIECLIP_HOTKEY to choose another");
     }
-    tracing::info!(menu = shell.has_tray(), %hotkey, hotkey_ready, "desktop initialized");
+    tracing::info!(menu = shell.has_tray(), %hotkey, hotkey_ready, private = initial.private_mode, "desktop initialized");
     let (jobs, work) = mpsc::sync_channel(4);
     let (updates, events) = mpsc::sync_channel(12);
     let (image_jobs, image_work) = mpsc::sync_channel(24);
@@ -103,6 +104,7 @@ pub(super) fn run(
         path.clone(),
         report.clone(),
         requests,
+        shared.clone(),
     )?;
     let preferences = prefs::Page::new(manager.clone_strong(), path.clone(), shared.clone())?;
     let work_updates = updates.clone();
@@ -606,25 +608,25 @@ impl Desktop {
             }
             #[cfg(windows)]
             workspace::Event::Tray(value) => match self.shell.tray_event(value) {
-                Some(workspace::TrayEvent::Open) => self.toggle_tray_panel(),
+                Some(workspace::TrayEvent::Open) => self.tray_click(),
                 Some(workspace::TrayEvent::Menu) => {
                     let startup = self.shared.read().unwrap().start_on_login;
-                    if let Some(command) = self
-                        .shell
-                        .tray_menu(startup, self.preferences.startup_available())
-                    {
+                    if let Some(command) = self.shell.tray_menu(
+                        startup,
+                        self.preferences.startup_available(),
+                        self.preferences.private_available(),
+                    ) {
                         self.tray_command(command);
                     }
                 }
                 None => {}
             },
             #[cfg(target_os = "macos")]
-            workspace::Event::TrayOpen => self.toggle_tray_panel(),
+            workspace::Event::TrayOpen => self.tray_click(),
             #[cfg(target_os = "macos")]
             workspace::Event::Command(command) => self.tray_command(command),
             #[cfg(target_os = "macos")]
             workspace::Event::Reopen => self.open_quick(QuickOpen::Show),
-            #[cfg(target_os = "macos")]
             workspace::Event::AppearanceChanged => {
                 if self.applied.appearance == rookieclip_core::config::Appearance::System {
                     let dark = platform::effective_dark();
@@ -646,6 +648,7 @@ impl Desktop {
                 let enabled = self.shared.read().unwrap().start_on_login;
                 self.preferences.set_startup_from_tray(!enabled);
             }
+            workspace::TrayCommand::Private => self.preferences.toggle_private(),
             workspace::TrayCommand::Exit => {
                 let _ = slint::quit_event_loop();
             }
@@ -708,6 +711,15 @@ impl Desktop {
         self.preferences.open(section);
         if section == 1 {
             self.settings.open();
+        }
+    }
+
+    fn tray_click(&mut self) {
+        let action = self.shared.read().unwrap().tray_click_action;
+        match action {
+            TrayClickAction::QuickPanel => self.toggle_tray_panel(),
+            TrayClickAction::History => self.open_history(),
+            TrayClickAction::TogglePrivate => self.preferences.toggle_private(),
         }
     }
 
@@ -1004,9 +1016,10 @@ impl Desktop {
             for pane in &self.panes {
                 pane.view.finish_show();
             }
-            self.shell.update_startup_menu(
+            self.shell.update_tray_menu(
                 self.shared.read().unwrap().start_on_login,
                 self.preferences.startup_available(),
+                self.preferences.private_available(),
             );
         }
         let now = Instant::now();
@@ -1102,6 +1115,9 @@ impl Desktop {
 
     fn apply_preferences(&mut self) {
         let current = self.shared.read().unwrap().clone();
+        if self.applied.private_mode != current.private_mode {
+            self.shell.set_private_mode(current.private_mode);
+        }
         if self.applied.appearance != current.appearance
             || self.applied.accent_rgb != current.accent_rgb
             || self.applied.ui_scale_percent != current.ui_scale_percent

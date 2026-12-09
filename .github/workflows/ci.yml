@@ -239,7 +239,10 @@ jobs:
           with sqlite3.connect(sys.argv[1]) as database:
               database.execute(
                   "INSERT INTO preferences VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json",
-                  (json.dumps({"appearance": "Dark", "close_quick_after_paste": False}),),
+                  (json.dumps({
+                      "appearance": "Dark", "accent_rgb": 0x255eb0,
+                      "close_quick_after_paste": False, "private_mode": True,
+                  }),),
               )
           PY
           "$desktop" > "$smoke/dark.log" 2>&1 &
@@ -250,7 +253,13 @@ jobs:
             sleep 1
           done
           grep -q 'watching macOS clipboard' "$smoke/dark.log"
+          grep -q 'desktop initialized.*private=true' "$smoke/dark.log"
+          printf 'RookieClip 隐身模式测试内容\n' | pbcopy
           sleep 1
+          if "$desktop" --history | grep -q '隐身模式测试内容'; then
+            echo 'Private mode unexpectedly captured clipboard content.'
+            exit 1
+          fi
           screencapture -x target/ui-previews/rookieclip-macos-dark-quick.png || true
           "$desktop" --ui
           sleep 2

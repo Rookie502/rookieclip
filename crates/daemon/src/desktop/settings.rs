@@ -153,6 +153,7 @@ enum Action {
         alias: String,
     },
     Unpair(String),
+    Settings(sync::SettingsOperation),
     Pair {
         address: Ipv4Addr,
         role: PairRole,
@@ -166,6 +167,7 @@ enum Update {
     Invitation(String),
     Check(String),
     Finished(String),
+    SettingsFinished(String),
 }
 
 fn set_sync(
@@ -188,6 +190,7 @@ fn worker(
     path: PathBuf,
     report: Report,
     requests: Sender<sync::Request>,
+    preferences: crate::SharedPreferences,
     actions: Receiver<Action>,
     updates: Sender<Update>,
 ) {
@@ -233,6 +236,10 @@ fn worker(
                     Err(error) => format!("无法解除配对：{error}"),
                 })
             }
+            Action::Settings(operation) => Update::SettingsFinished(
+                sync::transfer_settings(&path, &preferences, operation)
+                    .unwrap_or_else(|error| format!("设置同步失败：{}", sync::describe(&error))),
+            ),
             Action::Pair {
                 address,
                 role,
@@ -323,13 +330,14 @@ impl Page {
         path: PathBuf,
         report: Report,
         requests: Sender<sync::Request>,
+        preferences: crate::SharedPreferences,
     ) -> io::Result<Self> {
         let (actions, work) = mpsc::channel();
         let (updates, replies) = mpsc::channel();
         let worker_report = report.clone();
         thread::Builder::new()
             .name("sync-settings".into())
-            .spawn(move || worker(path, worker_report, requests, work, updates))?;
+            .spawn(move || worker(path, worker_report, requests, preferences, work, updates))?;
         ui.global::<SyncUi>().set_local("正在读取本机状态…".into());
         Ok(Self {
             ui,
@@ -419,6 +427,20 @@ impl Page {
                 let enable = !matches!(*self.report.lock().unwrap(), State::Running(..));
                 self.busy = self.actions.send(Action::Toggle(enable)).is_ok();
             }
+            "pull-settings" if !self.busy => {
+                if let Some(device) = self.selected().filter(|device| device.paired) {
+                    self.request_settings(
+                        sync::SettingsOperation::Pull(device.id.clone()),
+                        "正在拉取设置…",
+                    );
+                }
+            }
+            "push-settings" if !self.busy && self.discovered.iter().any(|device| device.paired) => {
+                self.request_settings(
+                    sync::SettingsOperation::PushAll,
+                    "正在向已配对设备同步设置…",
+                );
+            }
             _ => {}
         }
         self.buttons();
@@ -427,6 +449,13 @@ impl Page {
     fn selected(&self) -> Option<&Device> {
         let index = usize::try_from(self.page().get_selection()).ok()?;
         self.rows.get(index)
+    }
+
+    fn request_settings(&mut self, operation: sync::SettingsOperation, message: &str) {
+        if self.actions.send(Action::Settings(operation)).is_ok() {
+            self.busy = true;
+            self.page().set_settings_status(message.into());
+        }
     }
 
     fn start_pairing(&mut self, host: bool) {
@@ -521,6 +550,10 @@ impl Page {
                     }
                     self.page().set_message(text.into());
                     self.request_refresh();
+                }
+                Update::SettingsFinished(text) => {
+                    self.busy = false;
+                    self.page().set_settings_status(text.into());
                 }
             }
         }
@@ -662,6 +695,12 @@ impl Page {
         page.set_can_refresh(!self.busy && !self.pending_refresh);
         page.set_can_toggle(!self.busy && !starting);
         page.set_can_manage(!self.busy && self.selected().is_some_and(|device| device.paired));
+        page.set_can_pull_settings(
+            !self.busy && self.selected().is_some_and(|device| device.paired),
+        );
+        page.set_can_push_settings(
+            !self.busy && self.discovered.iter().any(|device| device.paired),
+        );
         page.set_can_pair(
             !self.busy
                 && self

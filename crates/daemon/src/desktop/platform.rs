@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Console::{GetConsoleProcessList, GetConsoleWindow};
 use windows::Win32::System::Registry::{
-    RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
+    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD,
 };
 use windows::Win32::UI::HiDpi::{
     GetDpiForMonitor, GetDpiForWindow, SetProcessDpiAwarenessContext,
@@ -51,7 +51,28 @@ pub(super) fn prepare() {
 }
 
 pub(super) fn apply_appearance(appearance: Appearance) -> bool {
-    appearance == Appearance::Dark
+    match appearance {
+        Appearance::Light => false,
+        Appearance::Dark => true,
+        Appearance::System => effective_dark(),
+    }
+}
+
+pub(super) fn effective_dark() -> bool {
+    let mut light = 1u32;
+    let mut size = size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut light as *mut u32).cast()),
+            Some(&mut size),
+        )
+    };
+    status.is_ok() && light == 0
 }
 
 pub(super) fn handle(window: &slint::Window) -> io::Result<WindowHandle> {

@@ -1,3 +1,5 @@
+mod settings;
+
 use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
@@ -16,6 +18,8 @@ use rookieclip_core::transport::{
 use rookieclip_core::Result;
 
 use super::{CaptureEvent, SharedPreferences};
+
+pub(crate) use settings::{transfer_settings, SettingsOperation};
 
 pub(super) fn describe(error: &rookieclip_core::Error) -> String {
     match error {
@@ -217,13 +221,22 @@ pub(super) fn start(
     let listener = bind(local, port)?;
     listener.set_nonblocking(true)?;
     let cache = FileCache::for_database(history_path)?;
+    let active = Arc::new(AtomicBool::new(true));
+    let settings_active = active.clone();
+    let settings_path = history_path.to_path_buf();
+    let settings_preferences = preferences.clone();
     let receiver = ClipboardReceiver::new(
         &identity,
         peers.iter().map(|peer| peer.fingerprint).collect(),
     )?
-    .with_file_cache(cache.clone());
+    .with_file_cache(cache.clone())
+    .with_settings(move |_, request| {
+        if !settings_active.load(Ordering::Acquire) {
+            return Err(io::Error::other("settings sync is stopping").into());
+        }
+        settings::serve(&settings_path, &settings_preferences, request)
+    });
     let (outbound, payloads) = mpsc::sync_channel::<ClipboardPayload>(4);
-    let active = Arc::new(AtomicBool::new(true));
     let receiving = active.clone();
     let sending = active.clone();
     let incoming = Arc::new(Mutex::new(None));
@@ -252,14 +265,11 @@ pub(super) fn start(
                 {
                     continue;
                 }
-                let Some(epoch) = control.running_epoch() else {
-                    continue;
-                };
-                let limits = {
+                let epoch = control.running_epoch();
+                let limits = epoch.and_then(|_| {
                     let pref = receive_preferences.read().unwrap();
-                    if pref.private_mode { continue; }
-                    TransferLimits::from(&*pref)
-                };
+                    (!pref.private_mode).then(|| TransferLimits::from(&*pref))
+                });
                 let Ok(copy) = socket.try_clone() else { continue };
                 {
                     let mut current = current_socket.lock().unwrap();
@@ -273,7 +283,8 @@ pub(super) fn start(
                 }
                 let sequence = clipboard::sequence();
                 let mut peer_id = None;
-                let result = receiver.receive_with_limits(socket, limits, |fingerprint, payload| {
+                let result = receiver.receive_available(socket, limits, |fingerprint, payload| {
+                    let epoch = epoch.ok_or_else(|| io::Error::other("clipboard capture is paused"))?;
                     if !receiving.load(Ordering::Acquire) || !control.is_current(epoch) || receive_preferences.read().unwrap().private_mode {
                         return Err(io::Error::other(
                             "clipboard capture changed during the transfer",
@@ -297,7 +308,8 @@ pub(super) fn start(
                 });
                 *current_socket.lock().unwrap() = None;
                 match result {
-                    Ok(()) => receive_activity.lock().unwrap().received = peer_id,
+                    Ok(()) if peer_id.is_some() => receive_activity.lock().unwrap().received = peer_id,
+                    Ok(()) => {}
                     Err(err) => tracing::debug!(error = %err, "dropped incoming Tailscale connection"),
                 }
             }

@@ -10,8 +10,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT,
 };
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETFOCUS,
-    NIN_SELECT, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NIM_SETFOCUS, NIN_SELECT, NOTIFYICONDATAW, NOTIFY_ICON_MESSAGE,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -24,6 +24,7 @@ const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 const TRAY_SETTINGS: u32 = 321;
 const TRAY_STARTUP: u32 = 322;
 const TRAY_EXIT: u32 = 323;
+const TRAY_PRIVATE: u32 = 324;
 const CLASS: PCWSTR = w!("RookieClip.Tray.v2");
 
 pub enum TrayEvent {
@@ -34,6 +35,7 @@ pub enum TrayEvent {
 pub enum TrayCommand {
     Settings,
     Startup,
+    Private,
     Exit,
 }
 
@@ -44,6 +46,7 @@ pub enum Event {
     QuickSize,
     QuickWheel(i16),
     Exit,
+    AppearanceChanged,
 }
 
 pub struct Shell {
@@ -52,6 +55,7 @@ pub struct Shell {
     _surface: Box<Surface>,
     tray: bool,
     hotkey: bool,
+    private: bool,
 }
 
 struct Surface {
@@ -97,8 +101,9 @@ impl Shell {
             hwnd,
             events,
             _surface: surface,
-            tray: add_tray(hwnd),
+            tray: update_tray(hwnd, false, NIM_ADD),
             hotkey: false,
+            private: false,
         })
     }
 
@@ -135,16 +140,30 @@ impl Shell {
     }
 
     pub fn recreate_tray(&mut self) {
-        self.tray = add_tray(self.hwnd);
+        self.tray = update_tray(self.hwnd, self.private, NIM_ADD);
+    }
+
+    pub fn set_private_mode(&mut self, private: bool) {
+        if self.private != private {
+            self.private = private;
+            if self.tray {
+                update_tray(self.hwnd, private, NIM_MODIFY);
+            }
+        }
     }
 
     pub fn tray_event(&self, value: LPARAM) -> Option<TrayEvent> {
         self.tray.then(|| decode_tray_event(value)).flatten()
     }
 
-    pub fn tray_menu(&self, startup: bool, startup_ready: bool) -> Option<TrayCommand> {
+    pub fn tray_menu(
+        &self,
+        startup: bool,
+        startup_ready: bool,
+        private_ready: bool,
+    ) -> Option<TrayCommand> {
         unsafe {
-            let menu = tray_items(startup, startup_ready).ok()?;
+            let menu = tray_items(startup, startup_ready, self.private, private_ready).ok()?;
             let mut mouse = POINT::default();
             let _ = GetCursorPos(&mut mouse);
             let _ = SetForegroundWindow(self.hwnd);
@@ -163,6 +182,7 @@ impl Shell {
             match command as u32 {
                 TRAY_SETTINGS => Some(TrayCommand::Settings),
                 TRAY_STARTUP => Some(TrayCommand::Startup),
+                TRAY_PRIVATE => Some(TrayCommand::Private),
                 TRAY_EXIT => Some(TrayCommand::Exit),
                 _ => {
                     let _ = Shell_NotifyIconW(NIM_SETFOCUS, &notice(self.hwnd));
@@ -182,10 +202,17 @@ fn decode_tray_event(value: LPARAM) -> Option<TrayEvent> {
     }
 }
 
-fn tray_items(startup: bool, startup_ready: bool) -> windows::core::Result<HMENU> {
+fn tray_items(
+    startup: bool,
+    startup_ready: bool,
+    private: bool,
+    private_ready: bool,
+) -> windows::core::Result<HMENU> {
     let menu = unsafe { CreatePopupMenu()? };
     let checked = if startup { MF_CHECKED } else { MF_UNCHECKED };
     let available = if startup_ready { MF_ENABLED } else { MF_GRAYED };
+    let private_state = (if private { MF_CHECKED } else { MF_UNCHECKED })
+        | if private_ready { MF_ENABLED } else { MF_GRAYED };
     let added = unsafe {
         AppendMenuW(menu, MF_STRING, TRAY_SETTINGS as usize, w!("设置"))
             .and_then(|()| {
@@ -194,6 +221,14 @@ fn tray_items(startup: bool, startup_ready: bool) -> windows::core::Result<HMENU
                     MF_STRING | checked | available,
                     TRAY_STARTUP as usize,
                     w!("开机自启动"),
+                )
+            })
+            .and_then(|()| {
+                AppendMenuW(
+                    menu,
+                    MF_STRING | private_state,
+                    TRAY_PRIVATE as usize,
+                    w!("隐身模式"),
                 )
             })
             .and_then(|()| AppendMenuW(menu, MF_STRING, TRAY_EXIT as usize, w!("退出")))
@@ -214,18 +249,23 @@ fn notice(hwnd: HWND) -> NOTIFYICONDATAW {
     }
 }
 
-fn add_tray(hwnd: HWND) -> bool {
-    let Ok(icon) = super::brand::app_icon(16) else {
+fn update_tray(hwnd: HWND, private: bool, operation: NOTIFY_ICON_MESSAGE) -> bool {
+    let Ok(icon) = super::brand::tray_icon(16, private) else {
         return false;
     };
     let mut notify = notice(hwnd);
     notify.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     notify.uCallbackMessage = TRAY_CALLBACK;
     notify.hIcon = icon;
-    for (slot, unit) in notify.szTip.iter_mut().zip("RookieClip".encode_utf16()) {
+    let tip = if private {
+        "RookieClip · 隐身模式"
+    } else {
+        "RookieClip"
+    };
+    for (slot, unit) in notify.szTip.iter_mut().zip(tip.encode_utf16()) {
         *slot = unit;
     }
-    unsafe { Shell_NotifyIconW(NIM_ADD, &notify) }.as_bool()
+    unsafe { Shell_NotifyIconW(operation, &notify) }.as_bool()
 }
 
 impl Drop for Shell {
@@ -249,6 +289,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             QUICK_SIZE => Some(Event::QuickSize),
             QUICK_WHEEL => Some(Event::QuickWheel((wparam.0 >> 16) as i16)),
             WM_CLOSE => Some(Event::Exit),
+            WM_SETTINGCHANGE | WM_THEMECHANGED => Some(Event::AppearanceChanged),
             _ if state.taskbar_created != 0 && msg == state.taskbar_created => {
                 Some(Event::Recreate)
             }
@@ -284,21 +325,24 @@ mod tray_tests {
     }
 
     #[test]
-    fn menu_contains_settings_startup_and_exit_in_that_order() -> windows::core::Result<()> {
+    fn menu_displays_startup_and_private_mode_as_checked_when_enabled() -> windows::core::Result<()>
+    {
         for enabled in [false, true] {
-            let menu = tray_items(enabled, true)?;
-            let (count, ids, state) = unsafe {
+            let menu = tray_items(enabled, true, enabled, true)?;
+            let (count, ids, state, private_state) = unsafe {
                 let result = (
                     GetMenuItemCount(Some(menu)),
-                    std::array::from_fn::<_, 3, _>(|index| GetMenuItemID(menu, index as i32)),
+                    std::array::from_fn::<_, 4, _>(|index| GetMenuItemID(menu, index as i32)),
                     GetMenuState(menu, TRAY_STARTUP, MF_BYCOMMAND),
+                    GetMenuState(menu, TRAY_PRIVATE, MF_BYCOMMAND),
                 );
                 DestroyMenu(menu)?;
                 result
             };
-            assert_eq!(count, 3);
-            assert_eq!(ids, [TRAY_SETTINGS, TRAY_STARTUP, TRAY_EXIT]);
+            assert_eq!(count, 4);
+            assert_eq!(ids, [TRAY_SETTINGS, TRAY_STARTUP, TRAY_PRIVATE, TRAY_EXIT]);
             assert_eq!(state & MF_CHECKED.0 != 0, enabled);
+            assert_eq!(private_state & MF_CHECKED.0 != 0, enabled);
         }
         Ok(())
     }

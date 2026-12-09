@@ -10,6 +10,7 @@ use super::{focus::Target, macos as native, platform::WindowHandle, Hotkey};
 pub(in crate::desktop) enum TrayCommand {
     Settings,
     Startup,
+    Private,
     Exit,
 }
 
@@ -48,8 +49,19 @@ impl Shell {
         unsafe { native::rc_desktop_has_menu_bar_item(self.native.as_ptr()) }
     }
 
-    pub fn update_startup_menu(&self, enabled: bool, available: bool) {
-        unsafe { native::rc_desktop_update_startup(self.native.as_ptr(), enabled, available) };
+    pub fn update_tray_menu(&self, enabled: bool, startup_ready: bool, private_ready: bool) {
+        unsafe {
+            native::rc_desktop_update_tray_menu(
+                self.native.as_ptr(),
+                enabled,
+                startup_ready,
+                private_ready,
+            )
+        };
+    }
+
+    pub fn set_private_mode(&mut self, enabled: bool) {
+        unsafe { native::rc_desktop_set_private_mode(self.native.as_ptr(), enabled) };
     }
 
     pub fn register_hotkey(&mut self, key: Hotkey) -> bool {
@@ -90,6 +102,7 @@ extern "C" fn send(context: *mut c_void, event: u32) {
         6 => Event::Exit,
         7 => Event::Reopen,
         8 => Event::AppearanceChanged,
+        9 => Event::Command(TrayCommand::Private),
         _ => return,
     };
     let _ = unsafe { &*context.cast::<Sender<Event>>() }.send(event);

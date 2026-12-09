@@ -23,6 +23,7 @@ const PAIR: &[u8] = b"rookieclip/m2/pair";
 const TEXT: &[u8] = b"rookieclip/m2/text";
 const IMAGE: &[u8] = b"rookieclip/m3/image";
 const FILES: &[u8] = b"rookieclip/m4/files";
+const SETTINGS: &[u8] = b"rookieclip/settings/1";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Protocol {
@@ -30,6 +31,7 @@ pub(super) enum Protocol {
     Text,
     Image,
     Files,
+    Settings,
 }
 
 impl Protocol {
@@ -39,6 +41,7 @@ impl Protocol {
             Self::Text => TEXT,
             Self::Image => IMAGE,
             Self::Files => FILES,
+            Self::Settings => SETTINGS,
         }
     }
 }
@@ -240,7 +243,7 @@ pub(super) fn server_config(
 ) -> Result<Arc<ServerConfig>> {
     let provider = provider();
     let protocols: &[&[u8]] = if pinned.is_some() {
-        &[TEXT, IMAGE, FILES]
+        &[TEXT, IMAGE, FILES, SETTINGS]
     } else {
         &[PAIR]
     };
@@ -296,6 +299,7 @@ impl Session {
             Some(TEXT) => Ok(Protocol::Text),
             Some(IMAGE) => Ok(Protocol::Image),
             Some(FILES) => Ok(Protocol::Files),
+            Some(SETTINGS) => Ok(Protocol::Settings),
             _ => Err(protocol_error("wrong RookieClip TLS protocol")),
         }
     }

@@ -12,8 +12,8 @@ export global Theme {
     out property <color> ink: dark ? #edf3f7 : #18272e;
     out property <color> muted: dark ? #aab8c3 : #526771;
     out property <color> hover: dark ? #293540 : #edf2f5;
-    out property <color> selected: dark ? #223c38 : #e0f0ed;
-    out property <color> active: dark ? #81d4bd : accent;
+    out property <color> active: dark ? accent.mix(white, 0.5) : accent;
+    out property <color> selected: surface.mix(active, dark ? 0.80 : 0.87);
     out property <color> warning: dark ? #ffbd84 : #954c1d;
     out property <color> danger: dark ? #ffa9a0 : #a53e39;
     out property <length> unit: 4px * scale;

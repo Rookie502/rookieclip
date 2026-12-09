@@ -192,7 +192,6 @@ impl View {
         ));
     }
 
-    #[cfg(target_os = "macos")]
     pub fn set_dark(&self, dark: bool) {
         self.theme().set_dark(dark);
     }

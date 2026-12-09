@@ -16,6 +16,7 @@ export global SyncUi {
     in property <string> activity;
     in property <string> message;
     in property <string> status;
+    in property <string> settings-status;
     in property <string> toggle-label: "开启同步";
     in property <string> discovery-label: "发现设备";
     in-out property <string> alias;
@@ -25,6 +26,8 @@ export global SyncUi {
     in property <bool> can-refresh: true;
     in property <bool> can-pair;
     in property <bool> can-manage;
+    in property <bool> can-pull-settings;
+    in property <bool> can-push-settings;
     in property <bool> can-confirm;
     in property <bool> can-cancel;
     in property <bool> syncing;
@@ -168,6 +171,26 @@ export component SyncBody inherits Rectangle {
                     ActionButton { label: "生成配对码"; activated => { SyncUi.action("host"); } }
                     ActionButton { label: "加入配对"; enabled: SyncUi.code.character-count == 6; activated => { SyncUi.action("join"); } }
                 }
+            }
+            VerticalLayout {
+                spacing: 2 * Theme.unit;
+                SectionTitle { text: "设置同步"; font-size: Theme.body; }
+                Note { text: "同步主题、强调色、界面缩放和面板操作。对方需要运行支持此功能的版本并开启同步。"; }
+                HorizontalLayout {
+                    spacing: Theme.unit;
+                    ActionButton {
+                        label: "拉取所选设备设置";
+                        enabled: SyncUi.can-pull-settings;
+                        activated => { SyncUi.action("pull-settings"); }
+                    }
+                    ActionButton {
+                        label: "同步到所有已配对设备";
+                        enabled: SyncUi.can-push-settings;
+                        activated => { SyncUi.action("push-settings"); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if SyncUi.settings-status != "" : Note { text: SyncUi.settings-status; }
             }
             if SyncUi.confirm-unpair != "" : VerticalLayout {
                 spacing: Theme.unit;

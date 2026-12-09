@@ -11,7 +11,7 @@ typedef void (*DesktopEvent)(void *, uint32_t);
 
 enum {
     RcHotkey, RcTrayOpen, RcSettings, RcStartup, RcQuit, RcQuickSize, RcExit, RcReopen,
-    RcAppearanceChanged,
+    RcAppearanceChanged, RcPrivate,
 };
 
 static char appearance_context;
@@ -22,6 +22,7 @@ static char appearance_context;
 @property (nonatomic, strong) NSStatusItem *item;
 @property (nonatomic, strong) NSMenu *menu;
 @property (nonatomic, strong) NSMenuItem *startup;
+@property (nonatomic, strong) NSMenuItem *privacy;
 @property (nonatomic) EventHandlerRef eventHandler;
 @property (nonatomic) EventHotKeyRef hotkey;
 @property (nonatomic) BOOL hotkeyPressed;
@@ -129,15 +130,18 @@ void *rc_desktop_create(DesktopEvent event, void *context) {
 
     shell.menu = [NSMenu new];
     shell.menu.autoenablesItems = NO;
-    NSArray<NSString *> *titles = @[@"设置", @"登录时启动", @"退出"];
+    NSArray<NSString *> *titles = @[@"设置", @"登录时启动", @"隐身模式", @"退出"];
+    const NSInteger tags[] = {RcSettings, RcStartup, RcPrivate, RcQuit};
     for (NSUInteger index = 0; index < titles.count; index++) {
         NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:titles[index]
                                                 action:@selector(command:) keyEquivalent:@""];
         item.target = shell;
-        item.tag = RcSettings + index;
+        item.tag = tags[index];
         [shell.menu addItem:item];
         if (item.tag == RcStartup) {
             shell.startup = item;
+        } else if (item.tag == RcPrivate) {
+            shell.privacy = item;
         }
     }
 
@@ -187,10 +191,24 @@ bool rc_desktop_has_menu_bar_item(void *opaque) {
     return ((__bridge RCDesktopShell *)opaque).item != nil;
 }
 
-void rc_desktop_update_startup(void *opaque, bool enabled, bool available) {
+void rc_desktop_update_tray_menu(void *opaque, bool enabled, bool startupReady, bool privateReady) {
     RCDesktopShell *shell = (__bridge RCDesktopShell *)opaque;
     shell.startup.state = enabled ? NSControlStateValueOn : NSControlStateValueOff;
-    shell.startup.enabled = available;
+    shell.startup.enabled = startupReady;
+    shell.privacy.enabled = privateReady;
+}
+
+void rc_desktop_set_private_mode(void *opaque, bool enabled) {
+    RCDesktopShell *shell = (__bridge RCDesktopShell *)opaque;
+    NSStatusBarButton *button = shell.item.button;
+    NSString *label = enabled ? @"RookieClip · 隐身模式" : @"RookieClip";
+    if (@available(macOS 11.0, *)) {
+        button.image = [NSImage imageWithSystemSymbolName:(enabled ? @"eye.slash" : @"list.clipboard")
+                                accessibilityDescription:label];
+    }
+    button.title = button.image ? @"" : enabled ? @"RC 隐" : @"RC";
+    button.toolTip = label;
+    shell.privacy.state = enabled ? NSControlStateValueOn : NSControlStateValueOff;
 }
 
 // Use the same letter, number and function-key syntax as the Windows settings.

@@ -29,7 +29,45 @@ enum CaptureEvent {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-type SharedPreferences = std::sync::Arc<std::sync::RwLock<rookieclip_core::config::Preferences>>;
+use rookieclip_core::config::Preferences;
+#[cfg(any(windows, target_os = "macos"))]
+use std::sync::{LockResult, Mutex, RwLock, RwLockReadGuard};
+
+#[cfg(any(windows, target_os = "macos"))]
+type SharedPreferences = std::sync::Arc<PreferenceState>;
+
+#[cfg(any(windows, target_os = "macos"))]
+struct PreferenceState {
+    current: RwLock<Preferences>,
+    updates: Mutex<()>,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl PreferenceState {
+    fn new(preferences: Preferences) -> Self {
+        Self {
+            current: RwLock::new(preferences),
+            updates: Mutex::new(()),
+        }
+    }
+
+    fn read(&self) -> LockResult<RwLockReadGuard<'_, Preferences>> {
+        self.current.read()
+    }
+
+    /// Serialize persisted edits while capture and the UI keep reading the
+    /// last committed value during disk operations.
+    fn update(
+        &self,
+        persist: impl FnOnce(Preferences) -> rookieclip_core::Result<Preferences>,
+    ) -> rookieclip_core::Result<Preferences> {
+        let _update = self.updates.lock().unwrap();
+        let current = self.read().unwrap().clone();
+        let updated = persist(current)?;
+        *self.current.write().unwrap() = updated.clone();
+        Ok(updated)
+    }
+}
 
 #[cfg(any(windows, target_os = "macos"))]
 struct RemoteWrite {
@@ -188,7 +226,7 @@ fn print_json_lines<T: serde::Serialize>(
 #[cfg(any(windows, target_os = "macos"))]
 fn capture(networked: bool) -> rookieclip_core::Result<()> {
     let path = history_path()?;
-    let preferences = std::sync::Arc::new(std::sync::RwLock::new(History::preferences(&path)?));
+    let preferences = std::sync::Arc::new(PreferenceState::new(History::preferences(&path)?));
     capture_session(path, networked, preferences, None)
 }
 

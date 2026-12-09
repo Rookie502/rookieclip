@@ -11,7 +11,13 @@ unsafe extern "C" {
     pub(super) fn rc_desktop_create(callback: EventCallback, context: *mut c_void) -> *mut c_void;
     pub(super) fn rc_desktop_destroy(shell: *mut c_void);
     pub(super) fn rc_desktop_has_menu_bar_item(shell: *mut c_void) -> bool;
-    pub(super) fn rc_desktop_update_startup(shell: *mut c_void, enabled: bool, available: bool);
+    pub(super) fn rc_desktop_update_tray_menu(
+        shell: *mut c_void,
+        enabled: bool,
+        startup_ready: bool,
+        private_ready: bool,
+    );
+    pub(super) fn rc_desktop_set_private_mode(shell: *mut c_void, enabled: bool);
     pub(super) fn rc_desktop_register_hotkey(shell: *mut c_void, modifiers: u32, key: u32) -> bool;
     pub(super) fn rc_desktop_clear_hotkey(shell: *mut c_void);
     pub(super) fn rc_desktop_watch_quick_size(shell: *mut c_void, view: *mut c_void) -> bool;

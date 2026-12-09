@@ -6,6 +6,7 @@ mod dpapi;
 mod files;
 #[cfg(target_os = "macos")]
 mod keychain;
+mod settings;
 mod tls;
 
 use std::io::{self, Read, Write};
@@ -27,6 +28,7 @@ use crate::{Error, Result};
 pub use files::FileCache;
 #[cfg(target_os = "macos")]
 pub use keychain::load_identity;
+pub use settings::{pull_settings, push_settings, SettingsReply, SettingsRequest};
 pub use tls::Identity;
 use tls::Protocol;
 
@@ -224,6 +226,7 @@ impl ClipboardPayload {
 pub struct ClipboardReceiver {
     config: Arc<ServerConfig>,
     files: Option<FileCache>,
+    settings: Option<Box<settings::Handler>>,
 }
 
 #[derive(Clone, Copy)]
@@ -264,11 +267,20 @@ impl ClipboardReceiver {
         Ok(Self {
             config: tls::server_config(identity, Some(pinned))?,
             files: None,
+            settings: None,
         })
     }
 
     pub fn with_file_cache(mut self, cache: FileCache) -> Self {
         self.files = Some(cache);
+        self
+    }
+
+    pub fn with_settings(
+        mut self,
+        handler: impl Fn(Fingerprint, SettingsRequest) -> Result<SettingsReply> + Send + Sync + 'static,
+    ) -> Self {
+        self.settings = Some(Box::new(handler));
         self
     }
 
@@ -286,9 +298,27 @@ impl ClipboardReceiver {
         limits: TransferLimits,
         accept: impl FnOnce(Fingerprint, ClipboardPayload) -> Result<()>,
     ) -> Result<()> {
+        self.receive_available(socket, Some(limits), accept)
+    }
+
+    /// A disabled clipboard still permits authenticated, explicit settings requests.
+    pub fn receive_available(
+        &self,
+        socket: TcpStream,
+        clipboard: Option<TransferLimits>,
+        accept: impl FnOnce(Fingerprint, ClipboardPayload) -> Result<()>,
+    ) -> Result<()> {
         let mut session = tls::server(socket, Arc::clone(&self.config))?;
         let protocol = session.protocol()?;
         let peer = session.peer()?;
+        if protocol == Protocol::Settings {
+            let handler = self
+                .settings
+                .as_deref()
+                .ok_or_else(|| protocol_error("settings sync is unavailable on this listener"))?;
+            return settings::receive(&mut session, peer, handler);
+        }
+        let limits = clipboard.ok_or_else(|| protocol_error("clipboard capture is paused"))?;
         if protocol == Protocol::Files {
             if limits.file_bytes == 0 {
                 return Err(protocol_error("接收端已关闭文件同步"));
@@ -318,6 +348,7 @@ impl ClipboardReceiver {
                 ))
             }
             Protocol::Files => unreachable!("file frames are handled before the inline payloads"),
+            Protocol::Settings => unreachable!("settings requests are handled separately"),
         };
         let mut size = [0; 4];
         session.read_exact(&mut size)?;
@@ -337,6 +368,7 @@ impl ClipboardReceiver {
             Protocol::Image => ClipboardPayload::Image(ClipboardImage::from_png(bytes)?),
             Protocol::Pair => unreachable!("pairing protocol was rejected"),
             Protocol::Files => unreachable!("file frames are handled before the inline payloads"),
+            Protocol::Settings => unreachable!("settings requests are handled separately"),
         };
         accept(peer, payload)?;
         acknowledge(&mut session)
@@ -444,10 +476,58 @@ fn protocol_error(message: &'static str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{PortablePreferences, Preferences, TrayClickAction};
 
     fn identity() -> Result<Identity> {
         let (cert, key) = Identity::generate()?;
         Identity::from_der(cert, key)
+    }
+
+    #[test]
+    fn paired_settings_requests_round_trip_while_clipboard_is_paused() -> Result<()> {
+        let source = identity()?;
+        let target = identity()?;
+        let outsider = identity()?;
+        let source_pin = source.fingerprint();
+        let target_pin = target.fingerprint();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let endpoint = listener.local_addr()?;
+        let initial = PortablePreferences::from(&Preferences::default());
+        let replacement = PortablePreferences::from(&Preferences {
+            accent_rgb: 0x255eb0,
+            tray_click_action: TrayClickAction::History,
+            ..Preferences::default()
+        });
+        let stored = std::sync::Mutex::new(initial);
+        let worker = thread::spawn(move || -> Result<()> {
+            let receiver = ClipboardReceiver::new(&target, vec![source_pin])?.with_settings(
+                move |_, request| {
+                    let mut stored = stored.lock().unwrap();
+                    Ok(match request {
+                        SettingsRequest::Pull => SettingsReply::Preferences(*stored),
+                        SettingsRequest::Push(prefs) => {
+                            *stored = prefs;
+                            SettingsReply::Applied
+                        }
+                    })
+                },
+            );
+            for index in 0..5 {
+                let result = receiver.receive_available(listener.accept()?.0, None, |_, _| {
+                    panic!("the clipboard must stay paused during settings sync")
+                });
+                assert_eq!(result.is_ok(), index != 1);
+            }
+            Ok(())
+        });
+
+        assert_eq!(pull_settings(endpoint, &source, target_pin)?, initial);
+        assert!(push_settings(endpoint, &outsider, target_pin, replacement).is_err());
+        assert_eq!(pull_settings(endpoint, &source, target_pin)?, initial);
+        push_settings(endpoint, &source, target_pin, replacement)?;
+        assert_eq!(pull_settings(endpoint, &source, target_pin)?, replacement);
+        worker.join().unwrap()?;
+        Ok(())
     }
 
     #[test]

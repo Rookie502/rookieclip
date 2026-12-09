@@ -8,6 +8,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const APP: u16 = 101;
+const PRIVATE: u16 = 102;
 
 fn load(id: u16, size: i32) -> windows::core::Result<HICON> {
     let instance = HINSTANCE(unsafe { GetModuleHandleW(PCWSTR::null())? }.0);
@@ -18,4 +19,12 @@ fn load(id: u16, size: i32) -> windows::core::Result<HICON> {
 
 pub(super) fn app_icon(size: i32) -> windows::core::Result<HICON> {
     load(APP, size).or_else(|_| unsafe { LoadIconW(None, IDI_APPLICATION) })
+}
+
+pub(super) fn tray_icon(size: i32, private: bool) -> windows::core::Result<HICON> {
+    if private {
+        load(PRIVATE, size)
+    } else {
+        app_icon(size)
+    }
 }

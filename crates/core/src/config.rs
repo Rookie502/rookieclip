@@ -39,6 +39,15 @@ pub enum Appearance {
     System,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrayClickAction {
+    #[default]
+    QuickPanel,
+    History,
+    TogglePrivate,
+}
+
 /// Preferences persisted on this device. Limits are validated before they reach
 /// the capture and transport workers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +55,7 @@ pub enum Appearance {
 pub struct Preferences {
     pub start_on_login: bool,
     pub start_hidden: bool,
+    pub tray_click_action: TrayClickAction,
     pub copy_latest_on_tray_open: bool,
     pub quick_click_to_copy: bool,
     pub close_quick_after_paste: bool,
@@ -81,6 +91,7 @@ impl Default for Preferences {
         Self {
             start_on_login: false,
             start_hidden: false,
+            tray_click_action: TrayClickAction::QuickPanel,
             copy_latest_on_tray_open: false,
             quick_click_to_copy: false,
             close_quick_after_paste: true,
@@ -113,6 +124,56 @@ impl Default for Preferences {
             min_text_chars: 0,
             private_mode: false,
         }
+    }
+}
+
+/// Settings that can be copied between devices without moving identities,
+/// credentials, local shortcuts, privacy state, or data-retention policies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortablePreferences {
+    appearance: Appearance,
+    accent_rgb: u32,
+    ui_scale_percent: u32,
+    tray_click_action: TrayClickAction,
+    copy_latest_on_tray_open: bool,
+    quick_click_to_copy: bool,
+    close_quick_after_paste: bool,
+    close_visible_quick_on_hotkey: bool,
+    always_on_top: bool,
+}
+
+impl From<&Preferences> for PortablePreferences {
+    fn from(pref: &Preferences) -> Self {
+        Self {
+            appearance: pref.appearance,
+            accent_rgb: pref.accent_rgb,
+            ui_scale_percent: pref.ui_scale_percent,
+            tray_click_action: pref.tray_click_action,
+            copy_latest_on_tray_open: pref.copy_latest_on_tray_open,
+            quick_click_to_copy: pref.quick_click_to_copy,
+            close_quick_after_paste: pref.close_quick_after_paste,
+            close_visible_quick_on_hotkey: pref.close_visible_quick_on_hotkey,
+            always_on_top: pref.always_on_top,
+        }
+    }
+}
+
+impl PortablePreferences {
+    pub fn apply(self, local: &Preferences) -> crate::Result<Preferences> {
+        Preferences {
+            appearance: self.appearance,
+            accent_rgb: self.accent_rgb,
+            ui_scale_percent: self.ui_scale_percent,
+            tray_click_action: self.tray_click_action,
+            copy_latest_on_tray_open: self.copy_latest_on_tray_open,
+            quick_click_to_copy: self.quick_click_to_copy,
+            close_quick_after_paste: self.close_quick_after_paste,
+            close_visible_quick_on_hotkey: self.close_visible_quick_on_hotkey,
+            always_on_top: self.always_on_top,
+            ..local.clone()
+        }
+        .validated()
     }
 }
 
@@ -318,6 +379,7 @@ mod tests {
     fn preferences_validate_limits_and_recognize_configured_privacy_rules() -> crate::Result<()> {
         let existing: Preferences = serde_json::from_str("{}").unwrap();
         assert_eq!(existing.ui_scale_percent, 90);
+        assert_eq!(existing.tray_click_action, TrayClickAction::QuickPanel);
         assert_eq!(existing.quick_panel_size, None);
         assert!(!existing.quick_click_to_copy);
         assert!(existing.close_quick_after_paste);
@@ -349,6 +411,39 @@ mod tests {
             ..Preferences::default()
         }
         .validated()
+        .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn shared_settings_change_appearance_and_controls_without_overwriting_local_policies(
+    ) -> crate::Result<()> {
+        let local = Preferences {
+            hotkey: "Ctrl+Shift+V".into(),
+            quick_panel_size: Some((420, 560)),
+            start_on_login: true,
+            private_mode: true,
+            retention_days: 365,
+            ..Preferences::default()
+        };
+        let remote = Preferences {
+            accent_rgb: 0x255eb0,
+            ui_scale_percent: 110,
+            tray_click_action: TrayClickAction::TogglePrivate,
+            ..Preferences::default()
+        };
+        let shared = PortablePreferences::from(&remote);
+        let merged = shared.apply(&local)?;
+        assert_eq!(PortablePreferences::from(&merged), shared);
+        assert_eq!(merged.hotkey, local.hotkey);
+        assert_eq!(merged.quick_panel_size, local.quick_panel_size);
+        assert!(merged.start_on_login && merged.private_mode);
+        assert_eq!(merged.retention_days, 365);
+        assert!(PortablePreferences {
+            ui_scale_percent: 999,
+            ..shared
+        }
+        .apply(&local)
         .is_err());
         Ok(())
     }

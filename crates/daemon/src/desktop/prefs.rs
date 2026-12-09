@@ -1,5 +1,6 @@
 //! Slint preference model and serialized persistence jobs.
 
+use std::collections::HashSet;
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -10,7 +11,8 @@ use std::time::{Duration, Instant};
 use super::{platform, ManagerWindow, PreferencesUi, SettingRow};
 use crate::SharedPreferences;
 use rookieclip_core::config::{
-    Appearance as ColorMode, Preferences, DEFAULT_UI_SCALE, MIB, UI_SCALE_OPTIONS,
+    Appearance as ColorMode, PortablePreferences, Preferences, TrayClickAction, DEFAULT_UI_SCALE,
+    MIB, UI_SCALE_OPTIONS,
 };
 use rookieclip_core::storage::{History, HistoryAction, Usage};
 use slint::{ComponentHandle, Model, SharedString, VecModel};
@@ -51,6 +53,7 @@ enum Field {
     Private,
     CloseAfterPaste,
     CloseVisibleOnHotkey,
+    TrayClick,
 }
 use Field::*;
 
@@ -63,6 +66,7 @@ enum Input {
     Accent,
     Scale,
     Apps,
+    TrayClick,
 }
 
 struct Spec(Field, usize, &'static str, &'static str, Input);
@@ -88,6 +92,13 @@ const SPECS: &[Spec] = &[
         "从菜单栏或托盘打开时复制最新记录",
         "将最新历史复制到本机剪贴板",
         Input::Check,
+    ),
+    Spec(
+        TrayClick,
+        GENERAL,
+        "状态栏图标单击动作",
+        "Windows 托盘或 macOS 菜单栏图标",
+        Input::TrayClick,
     ),
     Spec(
         QuickClick,
@@ -274,11 +285,17 @@ const ACCENTS: [(&str, u32); 6] = [
     ("赤陶", 0xa34c28),
     ("岩灰", 0x4d5f72),
 ];
+const TRAY_ACTIONS: [(&str, TrayClickAction); 3] = [
+    ("快捷面板", TrayClickAction::QuickPanel),
+    ("主窗口", TrayClickAction::History),
+    ("切换隐身模式", TrayClickAction::TogglePrivate),
+];
 
 enum Job {
-    Save(Box<Preferences>),
+    Save(Box<Preferences>, PortablePreferences),
     QuickSize((i32, i32)),
     Startup(bool),
+    TogglePrivate,
     Usage,
     History(HistoryAction),
     Quit,
@@ -286,6 +303,7 @@ enum Job {
 enum Reply {
     Saved(Result<Box<Preferences>, String>),
     Startup(Result<bool, String>),
+    Private(Result<bool, String>),
     Usage(Result<Usage, String>),
     History(Result<(), String>),
 }
@@ -301,7 +319,9 @@ pub struct Page {
     replies: Receiver<Reply>,
     stats_at: Option<Instant>,
     pending: bool,
-    retention: Option<Preferences>,
+    retention: Option<(Preferences, PortablePreferences)>,
+    displayed: PortablePreferences,
+    edits: HashSet<i32>,
 }
 
 impl Page {
@@ -314,6 +334,7 @@ impl Page {
             .name("preferences-ui".into())
             .spawn(move || worker(worker_path, live, job_rx, reply_tx))?;
         let rows = Rc::new(VecModel::default());
+        let displayed = PortablePreferences::from(&*shared.read().unwrap());
         let form = ui.global::<PreferencesUi>();
         form.set_fields(rows.clone().into());
         form.set_version(env!("CARGO_PKG_VERSION").into());
@@ -333,6 +354,8 @@ impl Page {
             stats_at: None,
             pending: false,
             retention: None,
+            displayed,
+            edits: HashSet::new(),
         })
     }
 
@@ -346,7 +369,8 @@ impl Page {
             self.retention = None;
             self.form().set_confirm_retention(false);
             self.form().set_status("".into());
-            self.populate(&self.shared.read().unwrap());
+            let pref = self.shared.read().unwrap().clone();
+            self.populate(&pref);
             if section == STORAGE {
                 self.stats_at = None;
             }
@@ -368,6 +392,7 @@ impl Page {
                 .unwrap_or(0) as i32;
             row.value = value;
             self.rows.set_row_data(index, row);
+            self.edits.insert(id);
             return;
         }
     }
@@ -382,11 +407,11 @@ impl Page {
                         || preferences.retention_days < old.retention_days;
                     drop(old);
                     if trims {
-                        self.retention = Some(preferences);
+                        self.retention = Some((preferences, self.displayed));
                         self.form().set_confirm_retention(true);
                         return;
                     }
-                    Job::Save(Box::new(preferences))
+                    Job::Save(Box::new(preferences), self.displayed)
                 }
                 Err(error) => {
                     self.form().set_status(error.to_string().into());
@@ -395,10 +420,10 @@ impl Page {
             },
             "confirm-save" => {
                 self.form().set_confirm_retention(false);
-                let Some(pref) = self.retention.take() else {
+                let Some((pref, displayed)) = self.retention.take() else {
                     return;
                 };
-                Job::Save(Box::new(pref))
+                Job::Save(Box::new(pref), displayed)
             }
             "cancel-save" => {
                 self.retention = None;
@@ -423,8 +448,16 @@ impl Page {
         !self.pending && platform::startup_supported()
     }
 
+    pub fn private_available(&self) -> bool {
+        !self.pending
+    }
+
     pub fn set_startup_from_tray(&mut self, enabled: bool) {
         self.submit(Job::Startup(enabled));
+    }
+
+    pub fn toggle_private(&mut self) {
+        self.submit(Job::TogglePrivate);
     }
 
     fn submit(&mut self, job: Job) {
@@ -478,6 +511,26 @@ impl Page {
                     }
                     Err(error) => error,
                 },
+                Reply::Private(result) => match result {
+                    Ok(enabled) => {
+                        if let Some(index) =
+                            self.rows.iter().position(|row| row.id == Private as i32)
+                        {
+                            let mut row = self.rows.row_data(index).unwrap();
+                            row.value = enabled.to_string().into();
+                            self.rows.set_row_data(index, row);
+                            self.edits.remove(&(Private as i32));
+                        }
+                        changed = true;
+                        if enabled {
+                            "已开启隐身模式"
+                        } else {
+                            "已关闭隐身模式"
+                        }
+                        .into()
+                    }
+                    Err(error) => error,
+                },
                 Reply::History(result) => {
                     changed |= result.is_ok();
                     self.stats_at = None;
@@ -500,6 +553,22 @@ impl Page {
         {
             let _ = self.jobs.send(Job::Usage);
             self.stats_at = Some(Instant::now());
+        }
+        if !self.pending {
+            let pref = self.shared.read().unwrap().clone();
+            if PortablePreferences::from(&pref) != self.displayed {
+                let edits: Vec<_> = self
+                    .rows
+                    .iter()
+                    .filter(|row| self.edits.contains(&row.id))
+                    .map(|row| (row.id, row.value))
+                    .collect();
+                self.populate(&pref);
+                for (id, value) in edits {
+                    self.edit(id, value);
+                }
+                changed = true;
+            }
         }
         changed
     }
@@ -540,7 +609,9 @@ impl Page {
         let _ = self.jobs.send(Job::QuickSize(size));
     }
 
-    fn populate(&self, p: &Preferences) {
+    fn populate(&mut self, p: &Preferences) {
+        self.displayed = PortablePreferences::from(p);
+        self.edits.clear();
         let scales = || {
             UI_SCALE_OPTIONS
                 .iter()
@@ -551,6 +622,11 @@ impl Page {
             Login => p.start_on_login.to_string(),
             Hidden => p.start_hidden.to_string(),
             CopyLatest => p.copy_latest_on_tray_open.to_string(),
+            TrayClick => TRAY_ACTIONS
+                .iter()
+                .find(|(_, action)| *action == p.tray_click_action)
+                .map_or(TRAY_ACTIONS[0].0, |(label, _)| *label)
+                .into(),
             QuickClick => p.quick_click_to_copy.to_string(),
             CloseAfterPaste => p.close_quick_after_paste.to_string(),
             CloseVisibleOnHotkey => p.close_visible_quick_on_hotkey.to_string(),
@@ -592,15 +668,13 @@ impl Page {
                 .filter(|spec| spec.1 == self.section)
                 .map(|&Spec(field, section, label, description, input)| {
                     let options: Vec<SharedString> = match input {
-                        Input::Appearance => {
-                            let mut options = vec!["浅色".into(), "深色".into()];
-                            if cfg!(target_os = "macos") || p.appearance == ColorMode::System {
-                                options.push("跟随系统".into());
-                            }
-                            options
-                        }
+                        Input::Appearance => vec!["浅色".into(), "深色".into(), "跟随系统".into()],
                         Input::Accent => ACCENTS.iter().map(|(label, _)| (*label).into()).collect(),
                         Input::Scale => scales(),
+                        Input::TrayClick => TRAY_ACTIONS
+                            .iter()
+                            .map(|(label, _)| (*label).into())
+                            .collect(),
                         _ => Vec::new(),
                     };
                     let value: SharedString = value(field).into();
@@ -644,6 +718,11 @@ impl Page {
                 Login => p.start_on_login = checked,
                 Hidden => p.start_hidden = checked,
                 CopyLatest => p.copy_latest_on_tray_open = checked,
+                TrayClick => {
+                    p.tray_click_action = TRAY_ACTIONS
+                        .get(row.choice as usize)
+                        .map_or(TrayClickAction::QuickPanel, |(_, action)| *action)
+                }
                 QuickClick => p.quick_click_to_copy = checked,
                 CloseAfterPaste => p.close_quick_after_paste = checked,
                 CloseVisibleOnHotkey => p.close_visible_quick_on_hotkey = checked,
@@ -719,33 +798,45 @@ fn usage_label(used: f64, limit: u32, unit: &str, places: usize) -> (String, f32
 fn worker(path: PathBuf, live: SharedPreferences, jobs: Receiver<Job>, replies: Sender<Reply>) {
     for job in jobs {
         let reply = match job {
-            Job::Save(mut pref) => {
-                pref.quick_panel_size = live.read().unwrap().quick_panel_size;
-                Reply::Saved(
-                    save_preferences(&path, &live, &pref)
-                        .map(|()| pref)
-                        .map_err(|error| error.to_string()),
-                )
-            }
-            Job::QuickSize(size) => {
-                let mut pref = live.read().unwrap().clone();
-                if pref.quick_panel_size != Some(size) {
-                    pref.quick_panel_size = Some(size);
-                    if let Err(error) = save_preferences(&path, &live, &pref) {
-                        tracing::warn!(%error, "could not remember quick panel size");
+            Job::Save(mut pref, displayed) => Reply::Saved(
+                save_preferences(&path, &live, |current| {
+                    if PortablePreferences::from(current) != displayed {
+                        return Err(io::Error::other("设置已从另一台设备更新，请重新保存").into());
                     }
+                    pref.quick_panel_size = current.quick_panel_size;
+                    Ok(*pref)
+                })
+                .map(Box::new)
+                .map_err(|error| error.to_string()),
+            ),
+            Job::QuickSize(size) => {
+                if let Err(error) = save_preferences(&path, &live, |current| {
+                    let mut pref = current.clone();
+                    pref.quick_panel_size = Some(size);
+                    Ok(pref)
+                }) {
+                    tracing::warn!(%error, "could not remember quick panel size");
                 }
                 continue;
             }
-            Job::Startup(enabled) => {
-                let mut pref = live.read().unwrap().clone();
-                pref.start_on_login = enabled;
-                Reply::Startup(
-                    save_preferences(&path, &live, &pref)
-                        .map(|()| enabled)
-                        .map_err(|error| error.to_string()),
-                )
-            }
+            Job::Startup(enabled) => Reply::Startup(
+                save_preferences(&path, &live, |current| {
+                    let mut pref = current.clone();
+                    pref.start_on_login = enabled;
+                    Ok(pref)
+                })
+                .map(|pref| pref.start_on_login)
+                .map_err(|error| error.to_string()),
+            ),
+            Job::TogglePrivate => Reply::Private(
+                save_preferences(&path, &live, |current| {
+                    let mut pref = current.clone();
+                    pref.private_mode = !pref.private_mode;
+                    Ok(pref)
+                })
+                .map(|pref| pref.private_mode)
+                .map_err(|error| error.to_string()),
+            ),
             Job::Usage => Reply::Usage(History::usage(&path).map_err(|error| error.to_string())),
             Job::History(action) => Reply::History(
                 History::open(&path)
@@ -763,23 +854,27 @@ fn worker(path: PathBuf, live: SharedPreferences, jobs: Receiver<Job>, replies: 
 fn save_preferences(
     path: &std::path::Path,
     live: &SharedPreferences,
-    pref: &Preferences,
-) -> rookieclip_core::Result<()> {
-    let old = live.read().unwrap().clone();
-    let history = History::open(path)?;
-    let startup_changed = old.start_on_login != pref.start_on_login
-        || (pref.start_on_login && old.start_hidden != pref.start_hidden);
-    if startup_changed {
-        set_startup(pref)?;
-    }
-    if let Err(error) = history.save_preferences(pref) {
-        if startup_changed {
-            let _ = set_startup(&old);
+    update: impl FnOnce(&Preferences) -> rookieclip_core::Result<Preferences>,
+) -> rookieclip_core::Result<Preferences> {
+    live.update(|current| {
+        let pref = update(&current)?;
+        if pref == current {
+            return Ok(pref);
         }
-        return Err(error);
-    }
-    *live.write().unwrap() = pref.clone();
-    Ok(())
+        let history = History::open(path)?;
+        let startup_changed = current.start_on_login != pref.start_on_login
+            || (pref.start_on_login && current.start_hidden != pref.start_hidden);
+        if startup_changed {
+            set_startup(&pref)?;
+        }
+        if let Err(error) = history.save_preferences(&pref) {
+            if startup_changed {
+                let _ = set_startup(&current);
+            }
+            return Err(error);
+        }
+        Ok(pref)
+    })
 }
 
 pub(super) use platform::set_startup;

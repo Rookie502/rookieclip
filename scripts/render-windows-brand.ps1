@@ -31,15 +31,15 @@ function Draw-Lucide($drawing, [xml] $source, [string] $foreground, [string] $ch
     }
 }
 
-function New-Frame([int] $size, [xml] $source, [string] $color, [bool] $brand) {
+function New-Frame([int] $size, [xml] $source, [string] $color, [bool] $brand, [bool] $private) {
     $visual = [Windows.Media.DrawingVisual]::new()
     $context = $visual.RenderOpen()
     try {
         if ($brand) {
             $context.PushTransform([Windows.Media.ScaleTransform]::new(($size / 48), ($size / 48)))
             $gradient = [Windows.Media.LinearGradientBrush]::new(
-                [Windows.Media.ColorConverter]::ConvertFromString('#142F3E'),
-                [Windows.Media.ColorConverter]::ConvertFromString('#17665D'), 45
+                [Windows.Media.ColorConverter]::ConvertFromString($(if ($private) { '#292637' } else { '#142F3E' })),
+                [Windows.Media.ColorConverter]::ConvertFromString($(if ($private) { '#55486A' } else { '#17665D' })), 45
             )
             $context.DrawRoundedRectangle($gradient, $null, [Windows.Rect]::new(1,1,46,46), 12, 12)
             $context.PushTransform([Windows.Media.TranslateTransform]::new(9.6, 9.4))
@@ -47,6 +47,12 @@ function New-Frame([int] $size, [xml] $source, [string] $color, [bool] $brand) {
             Draw-Lucide $context $source '#FAFCFC' '#83F2BC' 2.1
             $context.Pop()
             $context.Pop()
+            if ($private) {
+                $from = [Windows.Point]::new(8, 39)
+                $to = [Windows.Point]::new(40, 9)
+                $context.DrawLine([Windows.Media.Pen]::new((Brush '#292637'), 8), $from, $to)
+                $context.DrawLine([Windows.Media.Pen]::new((Brush '#FFCEA1'), 4), $from, $to)
+            }
         } else {
             $context.PushTransform([Windows.Media.ScaleTransform]::new(($size / 24), ($size / 24)))
             Draw-Lucide $context $source $color '' 2
@@ -63,10 +69,10 @@ function New-Frame([int] $size, [xml] $source, [string] $color, [bool] $brand) {
     try { $encoder.Save($stream); return ,$stream.ToArray() } finally { $stream.Dispose() }
 }
 
-function Write-Icon($name, [xml] $source, [string] $color, [bool] $brand) {
+function Write-Icon($name, [xml] $source, [string] $color, [bool] $brand, [bool] $private) {
     $sizes = if ($brand) { @(16,20,24,32,40,48,64,256) } else { @(16,20,24,32,40,48) }
     $frames = [Collections.Generic.List[byte[]]]::new()
-    foreach ($size in $sizes) { $frames.Add((New-Frame $size $source $color $brand)) }
+    foreach ($size in $sizes) { $frames.Add((New-Frame $size $source $color $brand $private)) }
     $stream = [IO.File]::Create((Join-Path $resources "$name.ico"))
     $writer = [IO.BinaryWriter]::new($stream)
     try {
@@ -90,8 +96,9 @@ function Write-Icon($name, [xml] $source, [string] $color, [bool] $brand) {
     } finally {
         $writer.Dispose()
     }
-    if ($brand) { [IO.File]::WriteAllBytes((Join-Path $resources 'rookieclip.png'), $frames[$frames.Count - 1]) }
+    if ($brand -and !$private) { [IO.File]::WriteAllBytes((Join-Path $resources 'rookieclip.png'), $frames[$frames.Count - 1]) }
 }
 
 [xml]$clipboard = Get-Content -Raw -LiteralPath (Join-Path $vendor 'clipboard-check.svg')
-Write-Icon 'rookieclip' $clipboard '' $true
+Write-Icon 'rookieclip' $clipboard '' $true $false
+Write-Icon 'rookieclip-private' $clipboard '' $true $true

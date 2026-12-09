@@ -4,7 +4,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -14,7 +14,7 @@ use rookieclip_core::storage::History;
 use rookieclip_core::Result;
 use slint::{ComponentHandle, VecModel};
 
-use super::{DeviceRow, ManagerWindow, SyncUi};
+use super::{DeviceRow, ManagerWindow, PairingStep, SyncUi, Work};
 use crate::sync::{self, PairRole, Report, State};
 
 const REFRESH_RATE: Duration = Duration::from_secs(5);
@@ -159,6 +159,7 @@ enum Action {
         role: PairRole,
         reply: Receiver<bool>,
         cancelled: Arc<AtomicBool>,
+        invitation_open: Arc<AtomicBool>,
     },
 }
 
@@ -166,6 +167,10 @@ enum Update {
     Devices(std::result::Result<Discovery, String>),
     Invitation(String),
     Check(String),
+    PairFinished {
+        message: String,
+        peer: Option<String>,
+    },
     Finished(String),
     SettingsFinished(String),
 }
@@ -245,6 +250,7 @@ fn worker(
                 role,
                 reply,
                 cancelled,
+                invitation_open,
             } => {
                 let was_running = matches!(
                     *report.lock().unwrap(),
@@ -258,21 +264,18 @@ fn worker(
                         &path,
                         address,
                         role,
-                        |peer, code| {
+                        |_, code| {
+                            invitation_open.store(true, Ordering::Release);
                             updates
-                                .send(Update::Invitation(format!(
-                                    "配对码  {code}   ·   请在 {} 输入",
-                                    peer.host_name
-                                )))
+                                .send(Update::Invitation(code.into()))
                                 .map_err(io::Error::other)?;
                             Ok(())
                         },
                         || cancelled.load(Ordering::Acquire),
                         |check| {
+                            invitation_open.store(false, Ordering::Release);
                             updates
-                                .send(Update::Check(format!(
-                                    "校验串  {check}   ·   与对方一致后，双方点击确认"
-                                )))
+                                .send(Update::Check(check.into()))
                                 .map_err(io::Error::other)?;
                             Ok(reply
                                 .recv_timeout(Duration::from_secs(110))
@@ -280,20 +283,25 @@ fn worker(
                         },
                     )
                 })();
+                invitation_open.store(false, Ordering::Release);
                 let result = if pair.is_ok() || was_running {
                     set_sync(&requests, true, pair.is_ok())
                 } else {
                     Ok(())
                 };
+                let peer = pair.as_ref().ok().map(|peer| peer.node_id.clone());
                 let message = match pair {
                     Ok(peer) => format!("已与 {} 配对", peer.host_name),
                     Err(_) if cancelled.load(Ordering::Acquire) => "已取消配对".into(),
-                    Err(error) => format!("配对失败：{}", sync::describe(&error)),
+                    Err(error) => pairing_error(&error),
                 };
-                Update::Finished(match result {
-                    Ok(()) => message,
-                    Err(error) => format!("{message}。同步启动失败：{error}"),
-                })
+                Update::PairFinished {
+                    message: match result {
+                        Ok(()) => message,
+                        Err(error) => format!("{message}。同步启动失败：{error}"),
+                    },
+                    peer,
+                }
             }
         };
         if updates.send(update).is_err() {
@@ -302,17 +310,53 @@ fn worker(
     }
 }
 
+fn pairing_error(error: &rookieclip_core::Error) -> String {
+    if let rookieclip_core::Error::Io(error) = error {
+        match error.kind() {
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => {
+                return "配对超时。请重新生成配对码后再试。".into();
+            }
+            io::ErrorKind::ConnectionRefused => {
+                return "无法连接对方。请确认对方已选中本机并生成配对码。".into();
+            }
+            io::ErrorKind::InvalidData => {
+                return "配对校验未通过。请重新生成配对码，并在双方确认校验串一致。".into();
+            }
+            _ => {}
+        }
+    }
+    format!("配对失败：{}", sync::describe(error))
+}
+
+fn pairing_code(input: &str) -> Option<String> {
+    let mut code = String::with_capacity(6);
+    for ch in input.chars().filter(|ch| !ch.is_whitespace()) {
+        match ch {
+            '0'..='9' => code.push(ch),
+            '０'..='９' => code.push((b'0' + (ch as u32 - '０' as u32) as u8) as char),
+            _ => return None,
+        }
+        if code.len() > 6 {
+            return None;
+        }
+    }
+    (code.len() == 6).then_some(code)
+}
+
 struct Pairing {
     reply: Sender<bool>,
     cancelled: Arc<AtomicBool>,
-    checking: bool,
+    invitation_open: Arc<AtomicBool>,
+    copying: Option<Receiver<std::result::Result<(), String>>>,
+    joining: bool,
 }
 
 pub(super) struct Page {
     ui: ManagerWindow,
     rows: Vec<Device>,
     discovered: Vec<Device>,
-    show_unpaired: bool,
+    pairing_open: bool,
+    reveal_peer: Option<String>,
     report: Report,
     actions: Sender<Action>,
     updates: Receiver<Update>,
@@ -343,7 +387,8 @@ impl Page {
             ui,
             rows: Vec::new(),
             discovered: Vec::new(),
-            show_unpaired: false,
+            pairing_open: false,
+            reveal_peer: None,
             report,
             actions,
             updates: replies,
@@ -366,6 +411,12 @@ impl Page {
     }
 
     pub fn select(&mut self, index: i32) {
+        if self.pairing.is_some() {
+            return;
+        }
+        if self.page().get_selection() != index {
+            self.reset_pairing_form();
+        }
         self.page().set_selection(index);
         self.unpair = None;
         self.page().set_confirm_unpair("".into());
@@ -373,13 +424,12 @@ impl Page {
         self.buttons();
     }
 
-    pub fn action(&mut self, name: &str) {
+    pub fn action(&mut self, name: &str, jobs: &SyncSender<Work>) {
         match name {
             "refresh" => self.request_refresh(),
             "discover" if !self.busy => {
-                self.show_unpaired = !self.show_unpaired;
-                self.render_rows();
-                if self.show_unpaired {
+                self.show_pairing(!self.pairing_open);
+                if self.pairing_open {
                     self.request_refresh();
                 }
             }
@@ -412,13 +462,28 @@ impl Page {
                     self.busy = self.actions.send(Action::Unpair(id)).is_ok();
                 }
             }
-            "host" | "join" if !self.busy => self.start_pairing(name == "host"),
-            "confirm" => {
-                if let Some(pairing) = &mut self.pairing {
-                    if pairing.checking {
-                        pairing.checking = false;
-                        let _ = pairing.reply.send(true);
-                        self.page().set_message("已确认，正在等待对方…".into());
+            "enter-code" if self.page().get_pairing_step() == PairingStep::ChooseRole => {
+                self.page().set_pairing_message("".into());
+                self.page().set_pairing_step(PairingStep::EnterCode);
+            }
+            "back-to-roles" if self.page().get_pairing_step() == PairingStep::EnterCode => {
+                self.reset_pairing_form();
+            }
+            "edit-code" if self.page().get_pairing_step() == PairingStep::EnterCode => {
+                self.page().set_pairing_message("".into());
+            }
+            "host" if self.page().get_pairing_step() == PairingStep::ChooseRole => {
+                self.start_pairing(true);
+            }
+            "join" if self.page().get_pairing_step() == PairingStep::EnterCode => {
+                self.start_pairing(false);
+            }
+            "copy-code" => self.copy_code(jobs),
+            "confirm" if self.page().get_pairing_step() == PairingStep::Verify => {
+                if let Some(pairing) = &self.pairing {
+                    if pairing.reply.send(true).is_ok() {
+                        self.page().set_pairing_message("".into());
+                        self.page().set_pairing_step(PairingStep::AwaitingPeer);
                     }
                 }
             }
@@ -459,25 +524,32 @@ impl Page {
     }
 
     fn start_pairing(&mut self, host: bool) {
-        let Some(address) = self
+        if self.busy {
+            return;
+        }
+        let Some(device) = self
             .selected()
             .filter(|device| device.tailnet_online && !device.paired)
-            .and_then(|device| device.address)
         else {
             return;
         };
+        let Some(address) = device.address else {
+            return;
+        };
+        let target = device.name().into();
         let role = if host {
             PairRole::Host
         } else {
-            let code = self.page().get_code();
-            if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
-                self.page().set_message("请输入六位数字配对码".into());
+            let Some(code) = pairing_code(&self.page().get_code()) else {
+                self.page()
+                    .set_pairing_message("请输入六位数字配对码".into());
                 return;
-            }
-            PairRole::Join(code.into())
+            };
+            PairRole::Join(code)
         };
         let (send, reply) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
+        let invitation_open = Arc::new(AtomicBool::new(false));
         if self
             .actions
             .send(Action::Pair {
@@ -485,16 +557,22 @@ impl Page {
                 role,
                 reply,
                 cancelled: cancelled.clone(),
+                invitation_open: invitation_open.clone(),
             })
             .is_ok()
         {
             self.pairing = Some(Pairing {
                 reply: send,
                 cancelled,
-                checking: false,
+                invitation_open,
+                copying: None,
+                joining: !host,
             });
             self.busy = true;
-            self.page().set_message(
+            self.page().set_pairing_target(target);
+            self.page().set_code("".into());
+            self.page().set_pairing_step(PairingStep::Connecting);
+            self.page().set_pairing_message(
                 if host {
                     "正在生成配对码…"
                 } else {
@@ -502,17 +580,75 @@ impl Page {
                 }
                 .into(),
             );
+        } else {
+            self.page()
+                .set_pairing_message("配对服务已停止，请重新启动 RookieClip。".into());
+        }
+    }
+
+    fn copy_code(&mut self, jobs: &SyncSender<Work>) {
+        if self.page().get_pairing_step() != PairingStep::Invitation {
+            return;
+        }
+        let code = self.page().get_pairing_value().into();
+        let Some(pairing) = &mut self.pairing else {
+            return;
+        };
+        if !pairing.invitation_open.load(Ordering::Acquire) || pairing.copying.is_some() {
+            return;
+        }
+        let (reply, result) = mpsc::channel();
+        if jobs
+            .try_send(Work::CopyPairingCode {
+                code,
+                available: pairing.invitation_open.clone(),
+                clipboard_sequence: rookieclip_core::clipboard::sequence(),
+                reply,
+            })
+            .is_ok()
+        {
+            pairing.copying = Some(result);
+        } else {
+            self.page()
+                .set_pairing_message("暂时无法复制，请重试。".into());
         }
     }
 
     fn cancel_pairing(&mut self) {
-        if let Some(pairing) = &mut self.pairing {
+        if let Some(pairing) = &self.pairing {
+            if matches!(
+                self.page().get_pairing_step(),
+                PairingStep::AwaitingPeer | PairingStep::Cancelling
+            ) {
+                return;
+            }
             pairing.cancelled.store(true, Ordering::Release);
-            pairing.checking = false;
+            pairing.invitation_open.store(false, Ordering::Release);
             let _ = pairing.reply.send(false);
-            self.page().set_message("正在取消配对…".into());
+            self.page().set_pairing_value("".into());
+            self.page().set_pairing_message("正在取消配对…".into());
+            self.page().set_pairing_step(PairingStep::Cancelling);
             self.buttons();
         }
+    }
+
+    fn show_pairing(&mut self, open: bool) {
+        self.pairing_open = open;
+        self.page().set_pairing_open(open);
+        self.page().set_message("".into());
+        self.page().set_selection(-1);
+        self.unpair = None;
+        self.page().set_confirm_unpair("".into());
+        self.reset_pairing_form();
+        self.render_rows();
+    }
+
+    fn reset_pairing_form(&self) {
+        let page = self.page();
+        page.set_code("".into());
+        page.set_pairing_value("".into());
+        page.set_pairing_message("".into());
+        page.set_pairing_step(PairingStep::SelectDevice);
     }
 
     fn request_refresh(&mut self) {
@@ -534,20 +670,48 @@ impl Page {
                             .set_local(format!("无法读取设备：{error}").into()),
                     }
                 }
-                Update::Invitation(text) => self.page().set_message(text.into()),
-                Update::Check(text) => {
-                    if let Some(pairing) = &mut self.pairing {
-                        if !pairing.cancelled.load(Ordering::Acquire) {
-                            pairing.checking = true;
-                            self.page().set_message(text.into());
-                        }
+                Update::Invitation(code) => {
+                    if self
+                        .pairing
+                        .as_ref()
+                        .is_some_and(|pairing| pairing.invitation_open.load(Ordering::Acquire))
+                    {
+                        self.page().set_pairing_value(code.into());
+                        self.page().set_pairing_message("".into());
+                        self.page().set_pairing_step(PairingStep::Invitation);
                     }
+                }
+                Update::Check(check) => {
+                    if self
+                        .pairing
+                        .as_ref()
+                        .is_some_and(|pairing| !pairing.cancelled.load(Ordering::Acquire))
+                    {
+                        self.page().set_pairing_value(check.into());
+                        self.page().set_pairing_message("".into());
+                        self.page().set_pairing_step(PairingStep::Verify);
+                    }
+                }
+                Update::PairFinished { message, peer } => {
+                    self.busy = false;
+                    let retry_join = self.pairing.take().is_some_and(|pairing| {
+                        pairing.joining && !pairing.cancelled.load(Ordering::Acquire)
+                    });
+                    self.reset_pairing_form();
+                    if let Some(peer) = peer {
+                        self.reveal_peer = Some(peer);
+                        self.show_pairing(false);
+                        self.page().set_message(message.into());
+                    } else {
+                        if retry_join {
+                            self.page().set_pairing_step(PairingStep::EnterCode);
+                        }
+                        self.page().set_pairing_message(message.into());
+                    }
+                    self.request_refresh();
                 }
                 Update::Finished(text) => {
                     self.busy = false;
-                    if self.pairing.take().is_some() {
-                        self.page().set_code("".into());
-                    }
                     self.page().set_message(text.into());
                     self.request_refresh();
                 }
@@ -555,6 +719,22 @@ impl Page {
                     self.busy = false;
                     self.page().set_settings_status(text.into());
                 }
+            }
+        }
+        let copy_result = self.pairing.as_mut().and_then(|pairing| {
+            let result = match pairing.copying.as_ref()?.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(mpsc::TryRecvError::Disconnected) => Err("暂时无法复制，请重试。".into()),
+            };
+            pairing.copying = None;
+            Some(result)
+        });
+        if let Some(result) = copy_result {
+            if self.page().get_pairing_step() == PairingStep::Invitation {
+                self.page().set_pairing_message(
+                    result.err().unwrap_or_else(|| "配对码已复制".into()).into(),
+                );
             }
         }
         if visible {
@@ -576,7 +756,7 @@ impl Page {
             }
             .into(),
         );
-        if self.discovered != discovery.devices {
+        if self.discovered != discovery.devices || self.reveal_peer.is_some() {
             self.discovered = discovery.devices;
             self.render_rows();
         }
@@ -587,18 +767,21 @@ impl Page {
         self.rows = self
             .discovered
             .iter()
-            .filter(|device| device.paired || self.show_unpaired)
+            .filter(|device| device.paired != self.pairing_open)
             .cloned()
             .collect();
-        let next = selected
-            .as_ref()
-            .and_then(|id| self.rows.iter().position(|device| &device.id == id))
-            .or_else(|| {
-                self.rows
-                    .iter()
-                    .position(|device| device.paired && device.online)
-            })
-            .or_else(|| (!self.rows.is_empty()).then_some(0));
+        let position = |id: &str| self.rows.iter().position(|device| device.id == id);
+        let next = self.reveal_peer.as_deref().and_then(position);
+        if next.is_some() {
+            self.reveal_peer = None;
+        }
+        let next = next.or_else(|| selected.as_deref().and_then(position));
+        let next = if self.pairing_open {
+            next
+        } else {
+            next.or_else(|| self.rows.iter().position(|device| device.online))
+                .or_else(|| (!self.rows.is_empty()).then_some(0))
+        };
         self.page().set_devices(
             Rc::new(VecModel::from(
                 self.rows
@@ -609,7 +792,7 @@ impl Page {
                             .address
                             .map_or_else(|| "暂无地址".into(), |ip| ip.to_string().into()),
                         status: device.status().into(),
-                        online: device.online,
+                        online: device.online || (!device.paired && device.tailnet_online),
                         paired: device.paired,
                     })
                     .collect::<Vec<_>>(),
@@ -622,16 +805,12 @@ impl Page {
         if previous != next || selected.as_ref() != self.selected().map(|device| &device.id) {
             self.load_alias();
         }
-        let count = self
-            .discovered
-            .iter()
-            .filter(|device| !device.paired)
-            .count();
-        self.page().set_discovery_label(if self.show_unpaired {
-            "收起未配对设备".into()
-        } else {
-            format!("发现设备 ({count})").into()
-        });
+        if self.pairing_open
+            && self.pairing.is_none()
+            && selected.as_ref() != self.selected().map(|device| &device.id)
+        {
+            self.reset_pairing_form();
+        }
     }
 
     fn load_alias(&self) {
@@ -701,20 +880,49 @@ impl Page {
         page.set_can_push_settings(
             !self.busy && self.discovered.iter().any(|device| device.paired),
         );
-        page.set_can_pair(
-            !self.busy
-                && self
-                    .selected()
-                    .is_some_and(|device| device.tailnet_online && !device.paired),
+        let step = page.get_pairing_step();
+        if self.pairing_open && pair.is_none() {
+            if let Some(device) = self
+                .selected()
+                .filter(|device| device.tailnet_online && device.address.is_some())
+            {
+                page.set_pairing_target(device.name().into());
+                if step != PairingStep::EnterCode {
+                    page.set_pairing_step(PairingStep::ChooseRole);
+                }
+            } else {
+                page.set_pairing_target("".into());
+                page.set_pairing_step(PairingStep::SelectDevice);
+            }
+        }
+        page.set_device_selection_enabled(pair.is_none());
+        page.set_code_ready(
+            step == PairingStep::EnterCode && pairing_code(&page.get_code()).is_some(),
         );
-        page.set_can_confirm(pair.is_some_and(|pair| pair.checking));
-        page.set_can_cancel(pair.is_some_and(|pair| !pair.cancelled.load(Ordering::Acquire)));
+        page.set_can_copy_code(pair.is_some_and(|pair| {
+            step == PairingStep::Invitation
+                && pair.invitation_open.load(Ordering::Acquire)
+                && pair.copying.is_none()
+        }));
     }
 }
 
 impl Drop for Page {
     fn drop(&mut self) {
         self.cancel_pairing();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pairing_code;
+
+    #[test]
+    fn pasted_pairing_code_keeps_leading_zeroes_and_rejects_non_digits() {
+        assert_eq!(pairing_code(" ０38 471\n").as_deref(), Some("038471"));
+        for invalid in ["03847", "0384712", "03x471"] {
+            assert!(pairing_code(invalid).is_none());
+        }
     }
 }
 

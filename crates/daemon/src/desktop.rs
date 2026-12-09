@@ -314,6 +314,12 @@ enum WriteTarget {
 enum Work {
     Recent,
     CopyLatest(u32),
+    CopyPairingCode {
+        code: String,
+        available: Arc<AtomicBool>,
+        clipboard_sequence: u32,
+        reply: Sender<Result<(), String>>,
+    },
     Search {
         pane: usize,
         generation: u64,
@@ -413,6 +419,30 @@ fn worker(
                         tracing::debug!(?error, "status icon copy did not write to the clipboard")
                     }
                 }
+                continue;
+            }
+            Work::CopyPairingCode {
+                code,
+                available,
+                clipboard_sequence,
+                reply,
+            } => {
+                let result = History::read_local_source(path).and_then(|source| {
+                    let content = rookieclip_core::model::ClipboardContent::plain(code);
+                    clipboard::writeback_if(&content, &source, 0, || {
+                        available.load(Ordering::Acquire)
+                            && clipboard::sequence() == clipboard_sequence
+                    })
+                });
+                let result = match result {
+                    Ok(Some(_)) => Ok(()),
+                    Ok(None) => Err("未复制配对码。请确认配对仍在进行后重试。".into()),
+                    Err(error) => {
+                        tracing::debug!(%error, "could not copy pairing code");
+                        Err("复制失败，请重试或手动输入配对码".into())
+                    }
+                };
+                let _ = reply.send(result);
                 continue;
             }
             Work::Manage(action) => Event::Managed(
@@ -704,7 +734,7 @@ impl Desktop {
             UiAction::PreferenceEdit(id, value) => self.preferences.edit(id, value),
             UiAction::Preference(name) => self.preferences.action(&name),
             UiAction::Device(index) => self.settings.select(index),
-            UiAction::Sync(name) => self.settings.action(&name),
+            UiAction::Sync(name) => self.settings.action(&name, &self.jobs),
         }
     }
 

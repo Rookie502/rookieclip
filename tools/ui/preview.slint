@@ -1,4 +1,4 @@
-import { ManagerWindow, QuickWindow, Theme, HistoryUi, PreferencesUi, SyncUi, ClipRow, SettingRow, DeviceRow } from "../../crates/daemon/ui/main.slint";
+import { ManagerWindow, QuickWindow, Theme, HistoryUi, PreferencesUi, SyncUi, ClipRow, SettingRow, DeviceRow, PairingStep } from "../../crates/daemon/ui/main.slint";
 
 export global PreviewClips {
     public function show(clips: [ClipRow]) {
@@ -17,6 +17,10 @@ export component PreviewManager inherits ManagerWindow {
     in property <[ClipRow]> clips;
     in property <[SettingRow]> fields;
     in property <[DeviceRow]> devices;
+    in property <bool> pairing-open;
+    in property <PairingStep> pairing-step;
+    in property <string> pairing-target;
+    in property <string> pairing-value;
     in property <string> settings-status;
     in property <string> preview-path: "C:/Users/Preview/AppData/Local/RookieClip";
     in property <string> capacity: "236 MiB / 256 MiB";
@@ -31,10 +35,7 @@ export component PreviewManager inherits ManagerWindow {
     changed fields => { PreferencesUi.fields = root.fields; }
     changed devices => {
         SyncUi.devices = root.devices;
-        SyncUi.can-pull-settings = root.devices.length > 0;
-        SyncUi.can-push-settings = root.devices.length > 0;
-        SyncUi.can-manage = root.devices.length > 0;
-        SyncUi.selection = root.devices.length > 0 ? 0 : -1;
+        root.show-devices();
     }
     changed settings-status => { SyncUi.settings-status = root.settings-status; }
     changed preview-path => { PreferencesUi.data-path = root.preview-path; }
@@ -43,6 +44,19 @@ export component PreviewManager inherits ManagerWindow {
     changed limited => { PreferencesUi.content-limited = root.limited; PreferencesUi.count-limited = root.limited; }
     changed count => { PreferencesUi.count-value = root.count; }
     changed count-usage => { PreferencesUi.count-fraction = root.count-usage; }
+    function show-devices() {
+        SyncUi.devices = root.devices;
+        SyncUi.pairing-open = root.pairing-open;
+        SyncUi.pairing-step = root.pairing-step;
+        SyncUi.pairing-target = root.pairing-target;
+        SyncUi.pairing-value = root.pairing-value;
+        SyncUi.can-copy-code = root.pairing-step == PairingStep.invitation;
+        SyncUi.device-selection-enabled = root.pairing-step == PairingStep.select-device || root.pairing-step == PairingStep.choose-role || root.pairing-step == PairingStep.enter-code;
+        SyncUi.can-pull-settings = !root.pairing-open && root.devices.length > 0;
+        SyncUi.can-push-settings = !root.pairing-open && root.devices.length > 0;
+        SyncUi.can-manage = !root.pairing-open && root.devices.length > 0;
+        SyncUi.selection = root.devices.length > 0 && (!root.pairing-open || root.pairing-target != "") ? 0 : -1;
+    }
     init => {
         root.section = root.preview-page;
         Theme.dark = root.preview-dark;
@@ -59,9 +73,7 @@ export component PreviewManager inherits ManagerWindow {
         PreferencesUi.physical-size = "SQLite  12.4 MiB     WAL  384 KiB";
         PreferencesUi.version = "0.1.0-alpha.7";
         PreferencesUi.data-path = root.preview-path;
-        SyncUi.devices = root.devices;
-        SyncUi.can-pull-settings = root.devices.length > 0;
-        SyncUi.can-push-settings = root.devices.length > 0;
+        root.show-devices();
         SyncUi.settings-status = root.settings-status;
         SyncUi.local = "台式机  ·  100.64.0.12";
         SyncUi.status = "正在监听      TCP 47820";
@@ -69,9 +81,7 @@ export component PreviewManager inherits ManagerWindow {
         SyncUi.syncing = true;
         SyncUi.toggle-label = "关闭同步";
         SyncUi.can-toggle = true;
-        SyncUi.selection = root.devices.length > 0 ? 0 : -1;
         SyncUi.alias = "ThinkBook14";
-        SyncUi.can-manage = root.devices.length > 0;
     }
 }
 

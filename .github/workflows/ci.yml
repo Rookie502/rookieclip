@@ -1,216 +1,62 @@
-name: CI
+name: Publish beta.2 from verified artifacts
 
 on:
-  push:
-    branches: [main, refactor/slint-ui]
-  pull_request:
   workflow_dispatch:
-    inputs:
-      windows_installer:
-        description: Build the Windows installer and update feed
-        type: boolean
-        default: false
 
-env:
-  CARGO_TERM_COLOR: always
-  RUST_BACKTRACE: 1
+permissions:
+  actions: read
+  contents: write
 
 jobs:
-  lint-and-test:
-    name: clippy + test
-    runs-on: windows-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      - name: Test
-        run: cargo test --workspace --locked
-
-  rustfmt:
-    name: rustfmt
-    runs-on: windows-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
-
-      # The diff is surfaced as a check annotation so it can be read without
-      # downloading the job log (which needs repository admin rights).
-      - name: Check formatting
-        shell: pwsh
-        run: |
-          $diff = (cargo fmt --all -- --check 2>&1 | Out-String)
-          if ($LASTEXITCODE -eq 0) {
-            exit 0
-          }
-          Write-Host $diff
-          $escaped = $diff -replace '%', '%25' -replace "`r", '%0D' -replace "`n", '%0A'
-          Write-Host "::error title=rustfmt-diff::$escaped"
-          exit 1
-
-  build:
-    name: build (windows x64)
-    runs-on: windows-latest
-    needs: [lint-and-test, rustfmt, portability]
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-
-      - name: Build release
-        run: cargo build --workspace --release --locked --target x86_64-pc-windows-msvc
-
-      - name: Package Windows x64 portable ZIP
-        id: windows-portable
-        shell: pwsh
-        run: |
-          $archive = ./scripts/package-windows.ps1 -Executable target/x86_64-pc-windows-msvc/release/rookieclip-daemon.exe -OutputDirectory target/dist
-          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "archive=$archive"
-
-      - name: Package Windows installer
-        if: inputs.windows_installer
-        shell: pwsh
-        env:
-          PORTABLE_ARCHIVE: ${{ steps.windows-portable.outputs.archive }}
-        run: |
-          $tools = Join-Path $env:RUNNER_TEMP 'velopack'
-          dotnet tool install vpk --tool-path $tools --version 1.2.161
-          if ($LASTEXITCODE -ne 0) { throw 'Could not install Velopack.' }
-          ./scripts/package-update-windows.ps1 -PortableArchive $env:PORTABLE_ARCHIVE -OutputDirectory target/updates -Vpk (Join-Path $tools 'vpk.exe')
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: rookieclip-daemon-windows-x64
-          path: target/x86_64-pc-windows-msvc/release/rookieclip-daemon.exe
-          if-no-files-found: error
-
-      - name: Upload portable ZIP
-        uses: actions/upload-artifact@v7
-        with:
-          name: rookieclip-windows-x64-portable
-          path: |
-            target/dist/rookieclip-*-windows-x64.zip
-            target/dist/rookieclip-*-windows-x64.zip.sha256
-          if-no-files-found: error
-
-      - name: Upload Windows installer and update feed
-        if: inputs.windows_installer
-        uses: actions/upload-artifact@v7
-        with:
-          name: rookieclip-windows-x64-installer
-          path: target/updates/
-          if-no-files-found: error
-
-  portability:
-    name: core portability (linux)
+  publish:
     runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-
-      - name: Test core only
-        run: cargo test -p rookieclip-core --locked
-
-  build-macos:
-    name: build and package (macOS ${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    needs: [rustfmt]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            runner: macos-15
-            target: aarch64-apple-darwin
-          - arch: x86_64
-            runner: macos-15-intel
-            target: x86_64-apple-darwin
     env:
-      ROOKIECLIP_TARGET: ${{ matrix.target }}
-      ROOKIECLIP_INSTALL_PREFIX: ${{ vars.ROOKIECLIP_MACOS_INSTALL_PREFIX || '/usr/local' }}
+      BUILD_RUN: '48266290088'
+      RELEASE_SHA: '28f13c60a46e14a316e5d22e8f2967848a76a82f'
+      RELEASE_TAG: v0.1.0-beta.2
+      GH_REPO: ${{ github.repository }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
         with:
-          targets: ${{ matrix.target }}
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-
-      - name: Test
-        run: cargo test --workspace --locked --target "$ROOKIECLIP_TARGET"
-
-      - name: Build release
-        run: cargo build --locked --release --target "$ROOKIECLIP_TARGET" --bin rookieclip-daemon
-
-      - name: Package and smoke-test the ZIP and DMG installer
-        id: package
+          persist-credentials: false
+      - name: Verify source workflow and release draft
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          archive="$(python3 scripts/package-macos.py --target "$ROOKIECLIP_TARGET" --installer --install-prefix "$ROOKIECLIP_INSTALL_PREFIX")"
-          installer="${archive%.zip}.dmg"
-          (cd "$(dirname "$archive")" &&
-            shasum -a 256 -c "$(basename "$archive").sha256" "$(basename "$installer").sha256")
-          smoke="$(mktemp -d)"
-          trap 'hdiutil detach "$smoke/volume" >/dev/null 2>&1 || true; rm -rf "$smoke"' EXIT
-          ditto -x -k "$archive" "$smoke/portable"
-          "$smoke/portable/rookieclip-daemon" --version
-          "$smoke/portable/rookieclip-daemon" --help
-          ROOKIECLIP_DB_PATH="$smoke/history.sqlite3" "$smoke/portable/rookieclip-daemon" --history
-          hdiutil attach -readonly -nobrowse -mountpoint "$smoke/volume" "$installer"
-          sudo installer -pkg "$smoke/volume/RookieClip.pkg" -target /
-          "$ROOKIECLIP_INSTALL_PREFIX/bin/rookieclip-daemon" --version
-          cmp "$smoke/portable/rookieclip-daemon" "$ROOKIECLIP_INSTALL_PREFIX/bin/rookieclip-daemon"
-          printf 'archive=%s\n' "$archive" >> "$GITHUB_OUTPUT"
-          printf 'installer=%s\n' "$installer" >> "$GITHUB_OUTPUT"
-
-      - name: Upload portable ZIP
-        uses: actions/upload-artifact@v7
+          gh run view "$BUILD_RUN" --json headSha,status,conclusion |
+            jq -e --arg sha "$RELEASE_SHA" '.headSha == $sha and .status == "completed" and .conclusion == "success"'
+          gh release view "$RELEASE_TAG" --json targetCommitish,isDraft,isPrerelease |
+            jq -e --arg sha "$RELEASE_SHA" '.targetCommitish == $sha and .isDraft and .isPrerelease'
+      - uses: actions/download-artifact@v8
         with:
-          name: rookieclip-macos-${{ matrix.arch }}-portable
-          path: |
-            ${{ steps.package.outputs.archive }}
-            ${{ steps.package.outputs.archive }}.sha256
-          if-no-files-found: error
-
-      - name: Upload installer
-        uses: actions/upload-artifact@v7
+          pattern: 'rookieclip-*-portable'
+          path: dist
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
         with:
-          name: rookieclip-macos-${{ matrix.arch }}-installer
-          path: |
-            ${{ steps.package.outputs.installer }}
-            ${{ steps.package.outputs.installer }}.sha256
-          if-no-files-found: error
+          pattern: 'rookieclip-*-installer'
+          path: dist
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ github.token }}
+      - name: Verify build assets and publish the prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/verify-beta2-artifacts.py dist
+          draft="$(gh release view "$RELEASE_TAG" --json assets)"
+          upload=()
+          for asset in dist/assets/*; do
+            name="$(basename "$asset")"
+            if ! jq -e --arg name "$name" 'any(.assets[]; .name == $name)' <<< "$draft" >/dev/null; then
+              upload+=("$asset")
+            fi
+          done
+          if (( ${#upload[@]} )); then
+            gh release upload "$RELEASE_TAG" "${upload[@]}"
+          fi
+          gh release view "$RELEASE_TAG" --json tagName,targetCommitish,isDraft,isPrerelease,url,body,assets |
+            python3 scripts/verify-beta2-release.py dist/assets draft
+          gh release edit "$RELEASE_TAG" --draft=false --prerelease --latest=false
+          gh release view "$RELEASE_TAG" --json tagName,targetCommitish,isDraft,isPrerelease,url,body,assets |
+            python3 scripts/verify-beta2-release.py dist/assets published

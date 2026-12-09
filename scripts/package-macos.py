@@ -22,6 +22,7 @@ MAC_TARGETS = {
 LICENSE_NAME = re.compile(r"^(LICENSES?|LICENCE|COPYING|NOTICE)(?:[-_.].*)?$", re.I)
 APP_NAME = "RookieClip"
 DEFAULT_BUNDLE_ID = "io.github.rookie502.rookieclip"
+BRAND_RESOURCES = REPO / "crates" / "daemon" / "resources"
 
 
 def run(*command):
@@ -89,11 +90,15 @@ def create_app(volume, executable, launcher, version, identifier, documents, not
     resources.mkdir()
     for filename, source in documents.items():
         shutil.copy2(source, resources / filename)
-    (resources / "THIRD-PARTY-NOTICES.txt").write_text(notices_text, encoding="utf-8")
+    icon_license = (BRAND_RESOURCES / "vendor" / "lucide" / "LICENSE").read_text(encoding="utf-8")
+    (resources / "THIRD-PARTY-NOTICES.txt").write_text(
+        "Lucide Static 0.468.0 — clipboard-check icon\n" + icon_license + "\n" + notices_text,
+        encoding="utf-8",
+    )
 
     iconset = volume.parent / f"{APP_NAME}.iconset"
     iconset.mkdir()
-    icon = REPO / "crates" / "daemon" / "resources" / "rookieclip.png"
+    icon = BRAND_RESOURCES / "rookieclip.png"
     for size in (16, 32, 128, 256, 512):
         for scale in (1, 2):
             pixels = str(size * scale)

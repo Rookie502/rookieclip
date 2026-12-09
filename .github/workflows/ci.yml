@@ -27,6 +27,8 @@ jobs:
           cargo test --workspace --locked
       - name: Build the normal Windows executable
         run: cargo build -p rookieclip-daemon --locked
+      - name: Exercise oversized copy and cut in the official daemon
+        run: python scripts/verify-file-clipboard.py target/debug/rookieclip-daemon.exe
       - name: Run the official Windows desktop in an isolated profile
         shell: pwsh
         run: |

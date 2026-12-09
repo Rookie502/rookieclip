@@ -117,7 +117,7 @@ pub(super) fn permits_remote_write(source: &[u8; 32], eligible_copy: bool) -> bo
         format != 0
             && IsClipboardFormatAvailable(format).is_ok()
             && clipboard_value::<MARKER_SIZE>(format)
-                .is_some_and(|marker| &marker[..source.len()] == source)
+                .is_some_and(|marker| marker[..source.len()] == source[..])
     }
 }
 
@@ -444,7 +444,8 @@ mod native_file_regression {
             GlobalData::new(&hdrop::encode(files))?.publish(CF_HDROP.0)?;
             GlobalData::new(&effect.to_le_bytes())?.publish(formats.drop_effect)?;
         }
-        open.close()
+        open.close()?;
+        Ok(())
     }
 
     fn assert_effect(expected: u32) -> Result<()> {
@@ -455,7 +456,8 @@ mod native_file_regression {
             clipboard_value::<4>(formats.drop_effect.into()),
             Some(expected.to_le_bytes())
         );
-        open.close()
+        open.close()?;
+        Ok(())
     }
 
     #[test]

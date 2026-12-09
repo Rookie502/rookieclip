@@ -126,6 +126,7 @@ pub fn apply_remote(
                     == u64::from(expected_sequence) + 1,
             )
             && sequence() == expected_sequence
+            && control.is_current(epoch)
     })?
     .is_some())
 }

@@ -523,7 +523,9 @@ impl Page {
             let status = match reply {
                 Reply::Saved(result) => match result {
                     Ok(pref) => {
+                        let scroll_y = self.form().get_scroll_y();
                         self.populate(&pref);
+                        self.form().set_scroll_y(scroll_y);
                         changed = true;
                         self.stats_at = None;
                         if pref.start_on_login && platform::startup_needs_approval() {

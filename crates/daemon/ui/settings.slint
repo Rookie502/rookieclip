@@ -15,6 +15,7 @@ export struct SettingRow {
 
 export global PreferencesUi {
     in property <[SettingRow]> fields;
+    in-out property <length> scroll-y;
     in property <bool> busy;
     in property <string> status;
     in property <string> content-value;
@@ -186,7 +187,11 @@ export component PreferencesBody inherits Rectangle {
             : id == 25 ? "运行状态"
             : "";
     }
-    changed section => { PreferencesUi.confirm-clear = false; }
+    init => { PreferencesUi.scroll-y = 0px; }
+    changed section => {
+        PreferencesUi.confirm-clear = false;
+        PreferencesUi.scroll-y = 0px;
+    }
     background: Theme.canvas;
     VerticalLayout {
         x: 4 * Theme.unit;
@@ -196,6 +201,7 @@ export component PreferencesBody inherits Rectangle {
         spacing: 3 * Theme.unit;
         SectionTitle { text: root.titles[root.section]; }
         ScrollView {
+            content-y <=> PreferencesUi.scroll-y;
             vertical-stretch: 1;
             content-width: self.visible-width;
             horizontal-scrollbar-policy: always-off;

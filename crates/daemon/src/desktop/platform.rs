@@ -60,13 +60,21 @@ pub(super) fn apply_appearance(appearance: Appearance) -> bool {
 }
 
 pub(super) fn effective_dark() -> bool {
+    windows_uses_dark_theme(w!("AppsUseLightTheme"))
+}
+
+pub(super) fn tray_dark() -> bool {
+    windows_uses_dark_theme(w!("SystemUsesLightTheme"))
+}
+
+fn windows_uses_dark_theme(setting: PCWSTR) -> bool {
     let mut light = 1u32;
     let mut size = size_of::<u32>() as u32;
     let status = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
             w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
-            w!("AppsUseLightTheme"),
+            setting,
             RRF_RT_REG_DWORD,
             None,
             Some((&mut light as *mut u32).cast()),

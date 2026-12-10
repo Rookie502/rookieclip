@@ -21,23 +21,27 @@ use crate::Result;
 #[cfg(windows)]
 use platform::message_window;
 
-/// Atomic pause state and resume fence. The low word is the generation (odd
-/// while paused). The high word is the clipboard sequence observed on resume.
+/// Clipboard capture state and the last file copy eligible for remote replacement.
 #[derive(Default)]
-pub struct CaptureControl(AtomicU64);
+pub struct CaptureControl {
+    // The low word is the pause generation (odd while paused). The high word
+    // is the clipboard sequence observed on resume.
+    state: AtomicU64,
+    replaceable_file_copy: AtomicU64,
+}
 
 impl CaptureControl {
     pub fn pause(&self) {
-        self.0.fetch_or(1, Ordering::AcqRel);
+        self.state.fetch_or(1, Ordering::AcqRel);
     }
 
     pub fn resume(&self) {
-        let mut state = self.0.load(Ordering::Acquire);
+        let mut state = self.state.load(Ordering::Acquire);
         while state & 1 != 0 {
             let generation = u64::from((state as u32).wrapping_add(1));
             let resumed = (u64::from(sequence()) << 32) | generation;
             match self
-                .0
+                .state
                 .compare_exchange(state, resumed, Ordering::AcqRel, Ordering::Acquire)
             {
                 Ok(_) => return,
@@ -51,17 +55,26 @@ impl CaptureControl {
     }
 
     pub fn running_epoch(&self) -> Option<u64> {
-        let state = self.0.load(Ordering::Acquire);
+        let state = self.state.load(Ordering::Acquire);
         (state & 1 == 0).then_some(state)
     }
 
     pub fn is_current(&self, epoch: u64) -> bool {
         self.running_epoch() == Some(epoch)
     }
+
+    /// An eligible file copy may be replaced after the normal local-copy grace period.
+    pub fn allow_replace_file_copy(&self, capture: &Capture) {
+        if self.accepts(capture) && sequence() == capture.sequence {
+            self.replaceable_file_copy
+                .store(u64::from(capture.sequence) + 1, Ordering::Release);
+        }
+    }
 }
 
 pub struct Capture {
     state: u64,
+    sequence: u32,
     pub content: ClipboardContent,
     pub application: Option<PathBuf>,
 }
@@ -105,7 +118,15 @@ pub fn apply_remote(
     expected_sequence: u32,
 ) -> Result<bool> {
     Ok(platform::write(content, source, write_sequence, || {
-        control.is_current(epoch) && sequence() == expected_sequence
+        control.is_current(epoch)
+            && sequence() == expected_sequence
+            && platform::permits_remote_write(
+                source,
+                control.replaceable_file_copy.load(Ordering::Acquire)
+                    == u64::from(expected_sequence) + 1,
+            )
+            && sequence() == expected_sequence
+            && control.is_current(epoch)
     })?
     .is_some())
 }

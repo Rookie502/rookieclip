@@ -27,11 +27,14 @@ codex plugin add slint@slint
 ./scripts/preview-ui.ps1 -Page storage -Theme dark -Size 420x600 -Scenario unlimited
 ./scripts/preview-ui.ps1 -Page history -Size 900x620 -Scenario many
 ./scripts/preview-ui.ps1 -Page general -Live
+./scripts/preview-ui.ps1 -Platform macOS -Page general -Theme dark -Size 420x600
 ```
 
 `-Page` 接受 `quick`、`history`、`sync`、`general`、`storage`、`privacy`、`about`。场景包括混合记录、空历史、1,200 条记录、缺失文件、离线设备、容量接近上限、无上限和长中文（`long`）。每次截图将 PNG 和输入数据写入 `target/ui-previews/<页面>/<主题>/<尺寸>/<场景>/`。
 
 `tools/ui/preview.slint` 继承正式窗口并注入模拟状态。验证界面时检查中文字体、截断、窗口边缘、滚动区域和确认交互。修改后重拍对应场景。Windows Viewer 的 `--screenshot` 可无窗口渲染，本次下载的 Viewer 使用 Winit 窗口提供 MCP 交互。
+
+`-Platform macOS` 使用与 Mac 构建相同的 Cupertino 样式，输出到 `target/ui-previews/macos/`。基于这组 `data.json` 启动的 MCP 预览会使用同一套样式。
 
 ## 自动交互
 

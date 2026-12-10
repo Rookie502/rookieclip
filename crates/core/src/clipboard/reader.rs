@@ -2,7 +2,7 @@ use std::io;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use windows::core::w;
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
     GlobalFree, CLIPBRD_E_CANT_OPEN, DV_E_CLIPFORMAT, DV_E_FORMATETC, DV_E_TYMED, HANDLE, HGLOBAL,
     HWND,
@@ -11,7 +11,8 @@ use windows::Win32::System::Com::{
     IDataObject, DVASPECT_CONTENT, FORMATETC, STGMEDIUM, TYMED_HGLOBAL,
 };
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardOwner, GetClipboardSequenceNumber, OpenClipboard,
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner,
+    GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
     RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
@@ -31,6 +32,8 @@ use super::{hdrop, html, message_window};
 
 const RETRY_BUDGET: Duration = Duration::from_millis(1500);
 const MARKER_SIZE: usize = 72;
+const SOURCE_FORMAT: PCWSTR = w!("RookieClip.Source");
+const DROP_EFFECT_FORMAT: PCWSTR = w!("Preferred DropEffect");
 
 /// An OLE apartment, initialized and released on the reader thread.
 pub(super) struct Ole;
@@ -61,7 +64,7 @@ impl Formats {
         if html == 0 {
             return Err(windows::core::Error::from_thread().into());
         }
-        let source = unsafe { RegisterClipboardFormatW(w!("RookieClip.Source")) };
+        let source = unsafe { RegisterClipboardFormatW(SOURCE_FORMAT) };
         if source == 0 {
             return Err(windows::core::Error::from_thread().into());
         }
@@ -69,7 +72,7 @@ impl Formats {
         if png == 0 {
             return Err(windows::core::Error::from_thread().into());
         }
-        let drop_effect = unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) };
+        let drop_effect = unsafe { RegisterClipboardFormatW(DROP_EFFECT_FORMAT) };
         if drop_effect == 0 {
             return Err(windows::core::Error::from_thread().into());
         }
@@ -86,6 +89,54 @@ pub(super) fn sequence() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
+/// Called with the clipboard open before an automatic write. Checking formats
+/// does not ask Explorer to render its file data.
+pub(super) fn permits_remote_write(source: &[u8; 32], eligible_copy: bool) -> bool {
+    unsafe {
+        if IsClipboardFormatAvailable(u32::from(CF_HDROP.0)).is_err() {
+            return true;
+        }
+
+        // Check the move flag even after a copy was observed. Windows can
+        // delay incrementing the sequence number for newly advertised data.
+        if eligible_copy {
+            let effect = RegisterClipboardFormatW(DROP_EFFECT_FORMAT);
+            if effect != 0 {
+                if IsClipboardFormatAvailable(effect).is_err() {
+                    return true;
+                }
+                if clipboard_value::<4>(effect)
+                    .is_some_and(|bytes| hdrop::offers_copy(u32::from_le_bytes(bytes)))
+                {
+                    return true;
+                }
+            }
+        }
+
+        let format = RegisterClipboardFormatW(SOURCE_FORMAT);
+        format != 0
+            && IsClipboardFormatAvailable(format).is_ok()
+            && clipboard_value::<MARKER_SIZE>(format)
+                .is_some_and(|marker| marker[..source.len()] == source[..])
+    }
+}
+
+fn clipboard_value<const N: usize>(format: u32) -> Option<[u8; N]> {
+    unsafe {
+        let handle = HGLOBAL(GetClipboardData(format).ok()?.0);
+        if GlobalSize(handle) < N {
+            return None;
+        }
+        let ptr = GlobalLock(handle).cast::<[u8; N]>();
+        if ptr.is_null() {
+            return None;
+        }
+        let value = *ptr;
+        let _ = GlobalUnlock(handle);
+        Some(value)
+    }
+}
+
 pub(super) fn read(formats: &Formats, source: &[u8; 32]) -> Result<Option<ClipboardContent>> {
     retry(|| read_once(formats, source), clipboard_locked)
 }
@@ -97,16 +148,20 @@ fn clipboard_locked(error: &Error) -> bool {
 fn read_once(formats: &Formats, source: &[u8; 32]) -> Result<Option<ClipboardContent>> {
     // Request every representation from the same OLE data object.
     let clipboard = unsafe { OleGetClipboard()? };
-    let files = read_format(&clipboard, CF_HDROP.0, |data| Some(hdrop::decode(data)))?;
-    let content = if let Some(files) = files {
-        let Some(files) = files else { return Ok(None) };
+    // Explorer advertises a cut via Preferred DropEffect. Leave its file-list
+    // format unrendered when it requests a move.
+    if unsafe { IsClipboardFormatAvailable(u32::from(formats.drop_effect)) }.is_ok() {
         let effect = read_format(&clipboard, formats.drop_effect, |data| {
             let bytes = data.get(..4).and_then(|bytes| bytes.try_into().ok());
             Some(bytes.map(u32::from_le_bytes))
         })?;
-        if effect.is_some_and(|effect| !effect.is_some_and(hdrop::offers_copy)) {
+        if !effect.flatten().is_some_and(hdrop::offers_copy) {
             return Ok(None);
         }
+    }
+    let files = read_format(&clipboard, CF_HDROP.0, |data| Some(hdrop::decode(data)))?;
+    let content = if let Some(files) = files {
+        let Some(files) = files else { return Ok(None) };
         ClipboardContent::file_drop(files)
     } else if let Some(image) = read_image(&clipboard, formats.png)? {
         ClipboardContent::picture(image)

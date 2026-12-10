@@ -3,11 +3,21 @@
 use std::ffi::{c_char, c_void};
 
 pub(super) type EventCallback = extern "C" fn(*mut c_void, u32);
+pub(super) type ConfirmationResult = extern "C" fn(*mut c_void, bool);
 
 unsafe extern "C" {
     pub(super) fn rc_desktop_prepare();
     pub(super) fn rc_desktop_set_appearance(mode: u32);
     pub(super) fn rc_desktop_effective_dark() -> bool;
+    pub(super) fn rc_desktop_confirm(
+        view: *mut c_void,
+        title: *const c_char,
+        detail: *const c_char,
+        confirm_title: *const c_char,
+        result: ConfirmationResult,
+        context: *mut c_void,
+    ) -> bool;
+    pub(super) fn rc_desktop_open_location(target: *const c_char, is_url: bool) -> bool;
     pub(super) fn rc_desktop_create(callback: EventCallback, context: *mut c_void) -> *mut c_void;
     pub(super) fn rc_desktop_destroy(shell: *mut c_void);
     pub(super) fn rc_desktop_has_menu_bar_item(shell: *mut c_void) -> bool;
@@ -20,9 +30,10 @@ unsafe extern "C" {
     pub(super) fn rc_desktop_set_private_mode(shell: *mut c_void, enabled: bool);
     pub(super) fn rc_desktop_register_hotkey(shell: *mut c_void, modifiers: u32, key: u32) -> bool;
     pub(super) fn rc_desktop_clear_hotkey(shell: *mut c_void);
-    pub(super) fn rc_desktop_watch_quick_size(shell: *mut c_void, view: *mut c_void) -> bool;
+    pub(super) fn rc_desktop_watch_quick_size(shell: *mut c_void, view: *mut c_void) -> i32;
 
     pub(super) fn rc_desktop_window_id(view: *mut c_void) -> usize;
+    pub(super) fn rc_desktop_configure_titlebar(view: *mut c_void);
     pub(super) fn rc_desktop_visible(view: *mut c_void) -> bool;
     pub(super) fn rc_desktop_active(view: *mut c_void) -> bool;
     pub(super) fn rc_desktop_activate(view: *mut c_void);

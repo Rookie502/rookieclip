@@ -18,6 +18,7 @@ pub(in crate::desktop) enum Event {
     Hotkey,
     TrayOpen,
     QuickSize,
+    QuickDismiss,
     Command(TrayCommand),
     Exit,
     Reopen,
@@ -76,11 +77,11 @@ impl Shell {
         false
     }
 
-    pub fn configure_quick(&self, window: WindowHandle) -> io::Result<()> {
-        if unsafe { native::rc_desktop_watch_quick_size(self.native.as_ptr(), window.0) } {
-            Ok(())
-        } else {
-            Err(io::Error::other("could not observe quick panel resizing"))
+    pub fn configure_quick(&self, window: WindowHandle) -> io::Result<bool> {
+        match unsafe { native::rc_desktop_watch_quick_size(self.native.as_ptr(), window.0) } {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(io::Error::other("could not observe quick panel resizing")),
         }
     }
 }
@@ -103,6 +104,7 @@ extern "C" fn send(context: *mut c_void, event: u32) {
         7 => Event::Reopen,
         8 => Event::AppearanceChanged,
         9 => Event::Command(TrayCommand::Private),
+        10 => Event::QuickDismiss,
         _ => return,
     };
     let _ = unsafe { &*context.cast::<Sender<Event>>() }.send(event);

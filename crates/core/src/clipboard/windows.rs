@@ -20,6 +20,10 @@ pub fn sequence() -> u32 {
     reader::sequence()
 }
 
+pub(super) fn permits_remote_write(source: &[u8; 32], eligible_copy: bool) -> bool {
+    reader::permits_remote_write(source, eligible_copy)
+}
+
 pub(super) fn write(
     content: &crate::model::ClipboardContent,
     source: &[u8; 32],
@@ -81,7 +85,7 @@ pub fn watch<T>(
             }
         }
 
-        let state = control.0.load(Ordering::Acquire);
+        let state = control.state.load(Ordering::Acquire);
         if state & 1 != 0 || reader::sequence() == (state >> 32) as u32 {
             continue;
         }
@@ -98,6 +102,7 @@ pub fn watch<T>(
                 };
                 let capture = Capture {
                     state,
+                    sequence: before,
                     content,
                     application,
                 };

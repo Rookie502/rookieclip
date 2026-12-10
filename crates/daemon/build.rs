@@ -2,9 +2,14 @@ fn main() {
     println!("cargo:rerun-if-changed=resources");
     println!("cargo:rerun-if-changed=ui");
     let target = std::env::var("CARGO_CFG_TARGET_OS");
-    if matches!(target.as_deref(), Ok("windows" | "macos")) {
+    let style = match target.as_deref() {
+        Ok("windows") => Some("fluent"),
+        Ok("macos") => Some("cupertino"),
+        _ => None,
+    };
+    if let Some(style) = style {
         let compiler = slint_build::CompilerConfiguration::new()
-            .with_style("fluent".into())
+            .with_style(style.into())
             .with_edition((1, 19));
         slint_build::compile_with_config("ui/main.slint", compiler).expect("compile RookieClip UI");
     }

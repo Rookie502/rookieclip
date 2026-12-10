@@ -13,6 +13,8 @@ mod macos;
 mod platform;
 mod prefs;
 mod settings;
+#[cfg(windows)]
+mod tray_menu;
 mod view;
 #[cfg(windows)]
 mod wheel;
@@ -159,12 +161,15 @@ pub(super) fn run(
     manager.global::<SyncUi>().on_select(move |index| {
         let _ = sender.send(UiAction::Device(index));
     });
+    let sender = tx.clone();
     manager.global::<SyncUi>().on_action(move |name| {
-        let _ = tx.send(UiAction::Sync(name));
+        let _ = sender.send(UiAction::Sync(name));
     });
 
     let mut ui = Desktop {
         actions,
+        #[cfg(target_os = "macos")]
+        action_sender: tx,
         manager,
         panes,
         shell,
@@ -242,6 +247,8 @@ enum UiAction {
     Close(usize),
     PreferenceEdit(i32, SharedString),
     Preference(SharedString),
+    #[cfg(target_os = "macos")]
+    DeleteHistory(usize, i64),
     Device(i32),
     Sync(SharedString),
 }
@@ -314,6 +321,12 @@ enum WriteTarget {
 enum Work {
     Recent,
     CopyLatest(u32),
+    CopyPairingCode {
+        code: String,
+        available: Arc<AtomicBool>,
+        clipboard_sequence: u32,
+        reply: Sender<Result<(), String>>,
+    },
     Search {
         pane: usize,
         generation: u64,
@@ -413,6 +426,30 @@ fn worker(
                         tracing::debug!(?error, "status icon copy did not write to the clipboard")
                     }
                 }
+                continue;
+            }
+            Work::CopyPairingCode {
+                code,
+                available,
+                clipboard_sequence,
+                reply,
+            } => {
+                let result = History::read_local_source(path).and_then(|source| {
+                    let content = rookieclip_core::model::ClipboardContent::plain(code);
+                    clipboard::writeback_if(&content, &source, 0, || {
+                        available.load(Ordering::Acquire)
+                            && clipboard::sequence() == clipboard_sequence
+                    })
+                });
+                let result = match result {
+                    Ok(Some(_)) => Ok(()),
+                    Ok(None) => Err("未复制配对码。请确认配对仍在进行后重试。".into()),
+                    Err(error) => {
+                        tracing::debug!(%error, "could not copy pairing code");
+                        Err("复制失败，请重试或手动输入配对码".into())
+                    }
+                };
+                let _ = reply.send(result);
                 continue;
             }
             Work::Manage(action) => Event::Managed(
@@ -567,6 +604,8 @@ struct Restore {
 
 struct Desktop {
     actions: Receiver<UiAction>,
+    #[cfg(target_os = "macos")]
+    action_sender: Sender<UiAction>,
     manager: ManagerWindow,
     panes: [Pane; 2],
     shell: workspace::Shell,
@@ -643,10 +682,14 @@ impl Desktop {
             #[cfg(target_os = "macos")]
             workspace::Event::TrayOpen => self.tray_click(),
             #[cfg(target_os = "macos")]
+            workspace::Event::QuickDismiss => self.dismiss(),
+            #[cfg(target_os = "macos")]
             workspace::Event::Command(command) => self.tray_command(command),
             #[cfg(target_os = "macos")]
             workspace::Event::Reopen => self.open_quick(QuickOpen::Show),
             workspace::Event::AppearanceChanged => {
+                #[cfg(windows)]
+                self.shell.refresh_tray_appearance();
                 if self.applied.appearance == rookieclip_core::config::Appearance::System {
                     let dark = platform::effective_dark();
                     for pane in &self.panes {
@@ -703,8 +746,10 @@ impl Desktop {
             UiAction::Close(_) => self.dismiss(),
             UiAction::PreferenceEdit(id, value) => self.preferences.edit(id, value),
             UiAction::Preference(name) => self.preferences.action(&name),
+            #[cfg(target_os = "macos")]
+            UiAction::DeleteHistory(pane, id) => self.manage(pane, HistoryAction::Delete(id)),
             UiAction::Device(index) => self.settings.select(index),
-            UiAction::Sync(name) => self.settings.action(&name),
+            UiAction::Sync(name) => self.settings.action(&name, &self.jobs),
         }
     }
 
@@ -898,6 +943,26 @@ impl Desktop {
                     "pin" => self.manage(index, HistoryAction::TogglePin(id)),
                     "favorite" => self.manage(index, HistoryAction::ToggleFavorite(id)),
                     _ => {
+                        #[cfg(target_os = "macos")]
+                        {
+                            let send = self.action_sender.clone();
+                            if platform::confirm(
+                                pane.view.window(),
+                                "删除这条剪贴板记录？",
+                                "",
+                                "删除记录",
+                                move |accepted| {
+                                    if accepted {
+                                        let _ = send.send(UiAction::DeleteHistory(index, id));
+                                    }
+                                },
+                            ) {
+                                if let Some((pane, _)) = self.pending_delete.take() {
+                                    self.panes[pane].view.ui().set_confirm_delete(false);
+                                }
+                                return;
+                            }
+                        }
                         if let Some((pane, _)) = self.pending_delete.replace((index, id)) {
                             self.panes[pane].view.ui().set_confirm_delete(false);
                         }
@@ -1135,8 +1200,9 @@ impl Desktop {
             return;
         };
         self.quick_needs_position = false;
-        if let Err(error) = self.shell.configure_quick(handle) {
-            tracing::warn!(%error, "could not configure quick panel resize");
+        match self.shell.configure_quick(handle) {
+            Ok(native_toolbar) => view.set_native_quick_toolbar(native_toolbar),
+            Err(error) => tracing::warn!(%error, "could not configure quick panel resize"),
         }
         platform::position_quick(view.window(), self.quick_size);
     }

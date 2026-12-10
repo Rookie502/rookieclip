@@ -9,6 +9,10 @@ export struct DeviceRow {
     paired: bool,
 }
 
+export enum PairingStep {
+    select-device, choose-role, enter-code, connecting, invitation, verify, awaiting-peer, cancelling,
+}
+
 export global SyncUi {
     in property <[DeviceRow]> devices;
     in property <int> selection: -1;
@@ -18,22 +22,116 @@ export global SyncUi {
     in property <string> status;
     in property <string> settings-status;
     in property <string> toggle-label: "开启同步";
-    in property <string> discovery-label: "发现设备";
     in-out property <string> alias;
     in-out property <string> code;
     in property <bool> can-toggle;
     in property <bool> can-discover: true;
     in property <bool> can-refresh: true;
-    in property <bool> can-pair;
     in property <bool> can-manage;
     in property <bool> can-pull-settings;
     in property <bool> can-push-settings;
-    in property <bool> can-confirm;
-    in property <bool> can-cancel;
+    in property <bool> pairing-open;
+    in property <PairingStep> pairing-step;
+    in property <string> pairing-target;
+    in property <string> pairing-value;
+    in property <string> pairing-message;
+    in property <bool> device-selection-enabled: true;
+    in property <bool> code-ready;
+    in property <bool> can-copy-code;
     in property <bool> syncing;
     in property <string> confirm-unpair;
     callback select(int);
     callback action(string);
+}
+
+component PairingCard inherits Rectangle {
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.line;
+    border-radius: Theme.radius;
+    VerticalLayout {
+        padding: 3 * Theme.unit;
+        spacing: 2 * Theme.unit;
+        if SyncUi.pairing-target != "" : Text {
+            text: SyncUi.pairing-target;
+            color: Theme.ink;
+            font-size: Theme.body;
+            font-weight: 650;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+        if SyncUi.pairing-step == PairingStep.select-device && SyncUi.devices.length > 0 : Note {
+            text: "请选择要配对的设备。";
+        }
+        if SyncUi.pairing-step == PairingStep.choose-role : VerticalLayout {
+            spacing: 2 * Theme.unit;
+            Note { text: "请在两台设备上互相选中对方。一端生成配对码，另一端输入。"; }
+            HorizontalLayout {
+                spacing: Theme.unit;
+                ActionButton { label: "生成配对码"; primary: true; activated => { SyncUi.action("host"); } }
+                ActionButton { label: "输入配对码"; activated => { SyncUi.action("enter-code"); } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+        if SyncUi.pairing-step == PairingStep.enter-code : VerticalLayout {
+            spacing: 2 * Theme.unit;
+            Note { text: "请让对方选中本机并生成配对码，然后在这里输入或粘贴。"; }
+            HorizontalLayout {
+                spacing: Theme.unit;
+                code-input := LineEdit {
+                    accessible-label: "六位配对码";
+                    placeholder-text: "六位配对码";
+                    text <=> SyncUi.code;
+                    min-width: 90px * Theme.scale;
+                    horizontal-stretch: 1;
+                    accepted => { SyncUi.action("join"); }
+                    edited => { SyncUi.action("edit-code"); }
+                }
+                ActionButton {
+                    label: "加入配对";
+                    primary: true;
+                    enabled: SyncUi.code-ready;
+                    activated => { SyncUi.action("join"); }
+                }
+            }
+            HorizontalLayout {
+                ActionButton { label: "返回"; quiet: true; activated => { SyncUi.action("back-to-roles"); } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            init => { code-input.focus(); }
+        }
+        if SyncUi.pairing-step == PairingStep.invitation || SyncUi.pairing-step == PairingStep.verify || SyncUi.pairing-step == PairingStep.awaiting-peer : VerticalLayout {
+            spacing: 2 * Theme.unit;
+            Note { text: SyncUi.pairing-step == PairingStep.invitation ? "请把这个配对码发给对方，在对方设备上点击「输入配对码」。" : SyncUi.pairing-step == PairingStep.awaiting-peer ? "本机已确认，正在等待对方确认。" : "请核对两台设备显示的校验串。一致时，双方都点击「确认一致」。"; }
+            HorizontalLayout {
+                spacing: 2 * Theme.unit;
+                VerticalLayout {
+                    spacing: Theme.unit;
+                    Note { text: SyncUi.pairing-step == PairingStep.invitation ? "配对码" : "校验串"; }
+                    Text {
+                        text: SyncUi.pairing-value;
+                        color: Theme.ink;
+                        font-size: 25px * Theme.scale;
+                        font-weight: 650;
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if SyncUi.pairing-step == PairingStep.invitation : VerticalLayout {
+                    alignment: center;
+                    ActionButton { label: "复制配对码"; enabled: SyncUi.can-copy-code; activated => { SyncUi.action("copy-code"); } }
+                }
+            }
+        }
+        if SyncUi.pairing-message != "" : Note { text: SyncUi.pairing-message; }
+        if SyncUi.pairing-step == PairingStep.connecting || SyncUi.pairing-step == PairingStep.invitation || SyncUi.pairing-step == PairingStep.verify : HorizontalLayout {
+            spacing: Theme.unit;
+            if SyncUi.pairing-step == PairingStep.verify : ActionButton {
+                label: "确认一致"; primary: true; activated => { SyncUi.action("confirm"); }
+            }
+            ActionButton { label: "取消配对"; quiet: true; activated => { SyncUi.action("cancel"); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
 }
 
 export component SyncBody inherits Rectangle {
@@ -77,21 +175,28 @@ export component SyncBody inherits Rectangle {
                     if SyncUi.activity != "" : Note { text: SyncUi.activity; }
                 }
             }
-            HorizontalLayout {
+            if SyncUi.message != "" : Note { text: SyncUi.message; }
+            if SyncUi.device-selection-enabled : HorizontalLayout {
                 spacing: Theme.unit;
                 Text {
                     color: Theme.ink;
                     font-size: Theme.body;
                     font-weight: 650;
-                    text: "设备";
+                    text: SyncUi.pairing-open ? "可配对设备" : "已配对设备";
                     horizontal-stretch: 1;
                     vertical-alignment: center;
                 }
                 ActionButton { label: "刷新"; quiet: true; enabled: SyncUi.can-refresh; activated => { SyncUi.action("refresh"); } }
-                ActionButton { label: SyncUi.discovery-label; enabled: SyncUi.can-discover; activated => { SyncUi.action("discover"); } }
+                ActionButton {
+                    label: SyncUi.pairing-open ? "返回设备列表" : "配对新设备";
+                    primary: !SyncUi.pairing-open;
+                    enabled: SyncUi.can-discover;
+                    activated => { SyncUi.action("discover"); }
+                }
             }
-            Rectangle {
-                height: clamp(SyncUi.devices.length * 56px * Theme.scale, 56px * Theme.scale, 224px * Theme.scale) + 2 * Theme.unit;
+            if SyncUi.device-selection-enabled : Rectangle {
+                height: max(SyncUi.devices.length == 0 ? empty-note.preferred-height + 6 * Theme.unit : 0px,
+                    clamp(SyncUi.devices.length * 56px * Theme.scale, 56px * Theme.scale, (SyncUi.pairing-open ? 168px : 224px) * Theme.scale) + 2 * Theme.unit);
                 border-width: 1px;
                 border-color: Theme.line;
                 border-radius: Theme.radius;
@@ -139,7 +244,7 @@ export component SyncBody inherits Rectangle {
                             }
                             accessible-role: list-item;
                             accessible-label: device.name + " " + device.status;
-                            accessible-action-default => { SyncUi.select(index); }
+                            accessible-action-default => { if (SyncUi.device-selection-enabled) { SyncUi.select(index); } }
                             target := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => { SyncUi.select(index); }
@@ -147,12 +252,17 @@ export component SyncBody inherits Rectangle {
                         }
                     }
                 }
-                if SyncUi.devices.length == 0 : Note {
-                    text: "暂无设备。选择「发现设备」开始配对。";
-                    width: parent.width;
+                empty-note := Note {
+                    visible: SyncUi.devices.length == 0;
+                    text: SyncUi.pairing-open ? "未发现可配对设备。请确认两台设备已登录同一 Tailscale 网络，然后刷新。" : "暂无已配对设备。";
+                    width: parent.width - 6 * Theme.unit;
+                    x: 3 * Theme.unit;
+                    height: parent.height;
                     horizontal-alignment: center;
+                    vertical-alignment: center;
                 }
             }
+            if SyncUi.pairing-open && (SyncUi.pairing-step != PairingStep.select-device || SyncUi.devices.length > 0 || SyncUi.pairing-message != "") : PairingCard {}
             if SyncUi.can-manage : VerticalLayout {
                 spacing: 2 * Theme.unit;
                 SectionTitle { text: "设备备注"; font-size: Theme.body; }
@@ -163,16 +273,7 @@ export component SyncBody inherits Rectangle {
                     ActionButton { label: "解除配对"; activated => { SyncUi.action("unpair"); } }
                 }
             }
-            if SyncUi.can-pair : VerticalLayout {
-                spacing: Theme.unit;
-                HorizontalLayout {
-                    spacing: Theme.unit;
-                    LineEdit { accessible-label: "六位配对码"; placeholder-text: "六位配对码"; text <=> SyncUi.code; min-width: 50px; horizontal-stretch: 1; }
-                    ActionButton { label: "生成配对码"; activated => { SyncUi.action("host"); } }
-                    ActionButton { label: "加入配对"; enabled: SyncUi.code.character-count == 6; activated => { SyncUi.action("join"); } }
-                }
-            }
-            VerticalLayout {
+            if !SyncUi.pairing-open : VerticalLayout {
                 spacing: 2 * Theme.unit;
                 SectionTitle { text: "设置同步"; font-size: Theme.body; }
                 Note { text: "同步主题、强调色、界面缩放和面板操作。对方需要运行支持此功能的版本并开启同步。"; }
@@ -202,13 +303,6 @@ export component SyncBody inherits Rectangle {
                     Rectangle { horizontal-stretch: 1; }
                 }
             }
-            if SyncUi.can-confirm || SyncUi.can-cancel : HorizontalLayout {
-                spacing: Theme.unit;
-                if SyncUi.can-confirm : ActionButton { label: "确认一致"; primary: true; activated => { SyncUi.action("confirm"); } }
-                ActionButton { label: "取消配对"; activated => { SyncUi.action("cancel"); } }
-                Rectangle { horizontal-stretch: 1; }
-            }
-            if SyncUi.message != "" : Note { text: SyncUi.message; }
         }
     }
 }

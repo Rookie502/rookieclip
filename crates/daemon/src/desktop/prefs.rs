@@ -340,6 +340,7 @@ impl Page {
         form.set_fields(rows.clone().into());
         form.set_version(env!("CARGO_PKG_VERSION").into());
         form.set_platform_name(platform::PLATFORM_NAME.into());
+        form.set_native_dialogs(cfg!(target_os = "macos"));
         if let Some(folder) = path.parent() {
             form.set_data_path(folder.to_string_lossy().as_ref().into());
         }
@@ -400,6 +401,19 @@ impl Page {
 
     pub fn action(&mut self, name: &str) {
         let job = match name {
+            #[cfg(target_os = "macos")]
+            "request-clear" if self.section == STORAGE && !self.pending => {
+                if !self.confirm(
+                    "清空剪贴板历史？",
+                    "此操作无法撤销。",
+                    "清空历史",
+                    "clear",
+                    None,
+                ) {
+                    self.form().set_confirm_clear(true);
+                }
+                return;
+            }
             "save" if !self.pending => match self.draft() {
                 Ok(preferences) => {
                     let old = self.shared.read().unwrap();
@@ -409,6 +423,16 @@ impl Page {
                     drop(old);
                     if trims {
                         self.retention = Some((preferences, self.displayed));
+                        #[cfg(target_os = "macos")]
+                        if self.confirm(
+                            "保存新的保留上限？",
+                            "降低保留上限可能会清理旧记录。",
+                            "保存设置",
+                            "confirm-save",
+                            Some("cancel-save"),
+                        ) {
+                            return;
+                        }
                         self.form().set_confirm_retention(true);
                         return;
                     }
@@ -432,7 +456,7 @@ impl Page {
                 return;
             }
             "compact" => Job::History(HistoryAction::Compact),
-            "clear" => Job::History(HistoryAction::Clear),
+            "clear" if self.section == STORAGE => Job::History(HistoryAction::Clear),
             "folder" if self.section == ABOUT => {
                 if let Some(path) = self.path.parent() {
                     self.open_path(&path.to_string_lossy());
@@ -443,6 +467,24 @@ impl Page {
             _ => return,
         };
         self.submit(job);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn confirm(
+        &self,
+        title: &str,
+        detail: &str,
+        label: &str,
+        approve: &'static str,
+        cancel: Option<&'static str>,
+    ) -> bool {
+        let weak = self.ui.as_weak();
+        platform::confirm(self.ui.window(), title, detail, label, move |accepted| {
+            let action = if accepted { Some(approve) } else { cancel };
+            if let (Some(ui), Some(action)) = (weak.upgrade(), action) {
+                ui.global::<PreferencesUi>().invoke_action(action.into());
+            }
+        })
     }
 
     pub fn startup_available(&self) -> bool {

@@ -5,6 +5,8 @@ param(
     [string] $Page = 'quick',
     [ValidateSet('light','dark')]
     [string] $Theme = 'light',
+    [ValidateSet('Windows','macOS')]
+    [string] $Platform = 'Windows',
     [ValidatePattern('^[0-9]{3,4}x[0-9]{3,4}$')]
     [string] $Size,
     [ValidateSet('mixed','empty','many','missing','offline','near-limit','unlimited','long')]
@@ -25,7 +27,9 @@ if (!$Size) { $Size = if ($Page -eq 'quick') { '408x552' } else { '900x620' } }
 $sections = @{history=0;sync=1;general=2;storage=3;privacy=4;about=5}
 $component = if ($Page -eq 'quick') { 'PreviewQuick' } else { 'PreviewManager' }
 $source = Join-Path $repo 'tools/ui/preview.slint'
-$base = @('--component', $component, '--style', 'fluent', '--edition', '1.19')
+$macos = $Platform -eq 'macOS'
+$style = if ($macos) { 'cupertino' } else { 'fluent' }
+$base = @('--component', $component, '--style', $style, '--edition', '1.19')
 if ($Check) {
     & $Viewer @base --check $source
     if ($LASTEXITCODE) { throw 'Slint Viewer reported a compiler error.' }
@@ -62,18 +66,20 @@ if ($Scenario -eq 'long') {
     $clips[0].origin = '办公室台式机 · 用于视觉验收的超长设备备注'
     $clips[0].detail = "$($clips[0].title)`n`n$($clips[0].summary)`n`n" + (($clips[0].summary + "`n") * 20)
 }
-$data = @{'preview-dark'=($Theme -eq 'dark');clips=$clips}
+$data = @{'preview-dark'=($Theme -eq 'dark');'preview-macos'=$macos;clips=$clips}
 if ($Page -ne 'quick') {
     $data['preview-page'] = $sections[$Page]
     $data.fields = @(switch ($Page) {
         'general' {
-            Field '登录时启动' '随 Windows 登录启动 RookieClip' 0 'true'
-            Field '登录启动时仅显示托盘' '从托盘打开主窗口' 0 'false'
-            Field '从托盘打开时复制最新记录' '将最新历史复制到本机剪贴板' 0 'false'
+            $statusIcon = if ($macos) { '菜单栏' } else { '托盘' }
+            $hotkey = if ($macos) { 'Option+V' } else { 'Alt+V' }
+            Field '登录时启动' "随 $Platform 登录启动 RookieClip" 0 'true'
+            Field "登录启动时仅显示$statusIcon" "从$statusIcon 打开主窗口" 0 'false'
+            Field "从$statusIcon 打开时复制最新记录" '将最新历史复制到本机剪贴板' 0 'false'
             Field '单击条目后复制并收起' '复制成功后收起快捷面板' 0 'true'
             Field '界面缩放' '应用于快捷面板、历史和设置' 2 '90%' @('80%','90%','100%','110%','125%') 1
             Field '历史窗口默认置顶' '也可以用历史页右上角的按钮临时切换' 0 'true'
-            Field '快捷面板热键' '使用 Alt、Ctrl、Shift 或 Win 与按键组合' 1 'Alt+V'
+            Field '快捷面板热键' "例如 $hotkey" 1 $hotkey
             Field '主题' '设置应用的明暗' 2 '浅色' @('浅色','深色') ([int]($Theme -eq 'dark'))
             Field '强调色' '用于选中条目和主要操作' 2 '青绿' @('青绿','海蓝','蓝紫','莓红','赤陶','岩灰') 0
         }
@@ -131,7 +137,8 @@ if ($Page -ne 'quick') {
         $data['count-usage'] = 0
     }
 }
-$directory = New-Item -ItemType Directory -Force (Join-Path $repo "target/ui-previews/$Page/$Theme/$Size/$Scenario")
+$previewRoot = if ($macos) { 'target/ui-previews/macos' } else { 'target/ui-previews' }
+$directory = New-Item -ItemType Directory -Force (Join-Path $repo "$previewRoot/$Page/$Theme/$Size/$Scenario")
 $fixture = Join-Path $directory.FullName 'data.json'
 $data | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $fixture -Encoding utf8NoBOM
 if ($McpPort) {

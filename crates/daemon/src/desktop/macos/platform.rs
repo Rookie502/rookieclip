@@ -1,6 +1,9 @@
 //! Native macOS behavior for the same windows displayed by the Win32 host.
 
-use std::{ffi::c_void, io, process::Command};
+use std::{
+    ffi::{c_void, CString},
+    io,
+};
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rookieclip_core::config::{Appearance, Preferences};
@@ -44,8 +47,54 @@ pub(in crate::desktop) fn handle(window: &slint::Window) -> io::Result<WindowHan
     }
 }
 
+pub(in crate::desktop) fn confirm(
+    window: &slint::Window,
+    title: &str,
+    detail: &str,
+    label: &str,
+    result: impl FnOnce(bool) + 'static,
+) -> bool {
+    type Completion = Box<dyn FnOnce(bool)>;
+
+    extern "C" fn complete(context: *mut c_void, accepted: bool) {
+        // The native sheet calls the completion once, after it has closed.
+        let completion = unsafe { Box::from_raw(context.cast::<Completion>()) };
+        completion(accepted);
+    }
+
+    let (Ok(view), Ok(title), Ok(detail), Ok(label)) = (
+        handle(window),
+        CString::new(title),
+        CString::new(detail),
+        CString::new(label),
+    ) else {
+        return false;
+    };
+    let completion: Box<Completion> = Box::new(Box::new(result));
+    let context = Box::into_raw(completion);
+    let shown = unsafe {
+        native::rc_desktop_confirm(
+            view.0,
+            title.as_ptr(),
+            detail.as_ptr(),
+            label.as_ptr(),
+            complete,
+            context.cast(),
+        )
+    };
+    if !shown {
+        // A rejected presentation leaves the completion with the Rust caller.
+        drop(unsafe { Box::from_raw(context) });
+    }
+    shown
+}
+
 pub(in crate::desktop) fn visible(window: WindowHandle) -> bool {
     unsafe { native::rc_desktop_visible(window.0) }
+}
+
+pub(in crate::desktop) fn configure_titlebar(window: WindowHandle) {
+    unsafe { native::rc_desktop_configure_titlebar(window.0) };
 }
 
 pub(in crate::desktop) fn is_active(window: WindowHandle) -> bool {
@@ -130,9 +179,7 @@ pub(in crate::desktop) fn set_startup(preferences: &Preferences) -> rookieclip_c
 }
 
 pub(in crate::desktop) fn open_path(_: &slint::Window, target: &str) -> bool {
-    Command::new("/usr/bin/open")
-        .arg("--")
-        .arg(target)
-        .status()
-        .is_ok_and(|status| status.success())
+    let is_url = target.starts_with("https://") || target.starts_with("http://");
+    CString::new(target)
+        .is_ok_and(|target| unsafe { native::rc_desktop_open_location(target.as_ptr(), is_url) })
 }

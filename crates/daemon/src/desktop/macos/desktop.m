@@ -8,13 +8,21 @@
 #include <unistd.h>
 
 typedef void (*DesktopEvent)(void *, uint32_t);
+typedef void (*ConfirmationResult)(void *, bool);
 
 enum {
     RcHotkey, RcTrayOpen, RcSettings, RcStartup, RcQuit, RcQuickSize, RcExit, RcReopen,
-    RcAppearanceChanged, RcPrivate,
+    RcAppearanceChanged, RcPrivate, RcQuickDismiss,
 };
 
 static char appearance_context;
+
+// Use the public selectors through a protocol so older build SDKs also support
+// the glass titlebar when the app runs on a system with NSGlassEffectView.
+@protocol RCGlassEffect
+@property (nonatomic, strong) NSView *contentView;
+@property (nonatomic) CGFloat cornerRadius;
+@end
 
 @interface RCDesktopShell : NSObject
 @property (nonatomic) DesktopEvent event;
@@ -26,6 +34,7 @@ static char appearance_context;
 @property (nonatomic) EventHandlerRef eventHandler;
 @property (nonatomic) EventHotKeyRef hotkey;
 @property (nonatomic) BOOL hotkeyPressed;
+- (void)emit:(uint32_t)event;
 @end
 
 @implementation RCDesktopShell
@@ -36,6 +45,9 @@ static char appearance_context;
 - (void)click:(NSStatusBarButton *)button {
     NSEvent *event = NSApp.currentEvent;
     if (event.type == NSEventTypeRightMouseUp || (event.modifierFlags & NSEventModifierFlagControl)) {
+        if (@available(macOS 11.0, *)) {
+            self.menu.appearance = button.effectiveAppearance;
+        }
         [self.menu popUpMenuPositioningItem:nil atLocation:NSZeroPoint inView:button];
     } else {
         [self emit:RcTrayOpen];
@@ -66,6 +78,16 @@ static char appearance_context;
     } else {
         [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
     }
+}
+@end
+
+@interface RCGlassTitlebarController : NSTitlebarAccessoryViewController
+@property (nonatomic, weak) RCDesktopShell *shell;
+@end
+
+@implementation RCGlassTitlebarController
+- (void)command:(NSButton *)button {
+    [self.shell emit:(uint32_t)button.tag];
 }
 @end
 
@@ -110,20 +132,63 @@ bool rc_desktop_effective_dark(void) {
     }
 }
 
+bool rc_desktop_confirm(void *opaque, const char *title, const char *detail,
+                        const char *confirmTitle, ConfirmationResult result, void *context) {
+    NSView *view = (__bridge NSView *)opaque;
+    NSWindow *window = view.window;
+    if (!window.isVisible || window.attachedSheet) {
+        return false;
+    }
+
+    NSAlert *alert = [NSAlert new];
+    alert.alertStyle = NSAlertStyleWarning;
+    alert.messageText = [NSString stringWithUTF8String:title];
+    alert.informativeText = [NSString stringWithUTF8String:detail];
+    NSButton *cancel = [alert addButtonWithTitle:@"取消"];
+    NSButton *confirm = [alert addButtonWithTitle:[NSString stringWithUTF8String:confirmTitle]];
+    confirm.keyEquivalent = @"";
+    cancel.keyEquivalent = @"\033";
+    alert.window.defaultButtonCell = (NSButtonCell *)cancel.cell;
+    if (@available(macOS 11.0, *)) {
+        confirm.hasDestructiveAction = YES;
+    }
+    [alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
+        result(context, response == NSAlertSecondButtonReturn);
+    }];
+    return true;
+}
+
+bool rc_desktop_open_location(const char *target, bool isURL) {
+    @autoreleasepool {
+        NSString *location = [NSString stringWithUTF8String:target];
+        if (!location) {
+            return false;
+        }
+        NSURL *url = isURL ? [NSURL URLWithString:location] : [NSURL fileURLWithPath:location];
+        return url && [NSWorkspace.sharedWorkspace openURL:url];
+    }
+}
+
+static void update_status_button(NSStatusBarButton *button, bool privateMode) {
+    NSString *label = privateMode ? @"RookieClip · 隐身模式" : @"RookieClip";
+    NSImage *image = nil;
+    if (@available(macOS 11.0, *)) {
+        image = [[NSImage imageWithSystemSymbolName:(privateMode ? @"eye.slash" : @"list.clipboard")
+                            accessibilityDescription:label] copy];
+        image.template = YES;
+    }
+    button.image = image;
+    button.title = image ? @"" : privateMode ? @"RC 隐" : @"RC";
+    button.toolTip = label;
+}
+
 void *rc_desktop_create(DesktopEvent event, void *context) {
     RCDesktopShell *shell = [RCDesktopShell new];
     shell.event = event;
     shell.context = context;
     shell.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     NSStatusBarButton *button = shell.item.button;
-    if (@available(macOS 11.0, *)) {
-        button.image = [NSImage imageWithSystemSymbolName:@"list.clipboard"
-                                accessibilityDescription:@"RookieClip"];
-    }
-    if (!button.image) {
-        button.title = @"RC";
-    }
-    button.toolTip = @"RookieClip";
+    update_status_button(button, false);
     button.target = shell;
     button.action = @selector(click:);
     [button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
@@ -200,14 +265,7 @@ void rc_desktop_update_tray_menu(void *opaque, bool enabled, bool startupReady, 
 
 void rc_desktop_set_private_mode(void *opaque, bool enabled) {
     RCDesktopShell *shell = (__bridge RCDesktopShell *)opaque;
-    NSStatusBarButton *button = shell.item.button;
-    NSString *label = enabled ? @"RookieClip · 隐身模式" : @"RookieClip";
-    if (@available(macOS 11.0, *)) {
-        button.image = [NSImage imageWithSystemSymbolName:(enabled ? @"eye.slash" : @"list.clipboard")
-                                accessibilityDescription:label];
-    }
-    button.title = button.image ? @"" : enabled ? @"RC 隐" : @"RC";
-    button.toolTip = label;
+    update_status_button(shell.item.button, enabled);
     shell.privacy.state = enabled ? NSControlStateValueOn : NSControlStateValueOff;
 }
 
@@ -264,16 +322,24 @@ static NSWindow *window_for(void *view) {
     return ((__bridge NSView *)view).window;
 }
 
-bool rc_desktop_watch_quick_size(void *opaque, void *view) {
+static bool configure_glass_titlebar(NSWindow *window, RCDesktopShell *quickShell);
+
+int32_t rc_desktop_watch_quick_size(void *opaque, void *view) {
     NSWindow *window = window_for(view);
     if (!window) {
-        return false;
+        return -1;
     }
     RCDesktopShell *shell = (__bridge RCDesktopShell *)opaque;
-    window.styleMask |= NSWindowStyleMaskTitled | NSWindowStyleMaskFullSizeContentView |
-                        NSWindowStyleMaskResizable;
+    window.styleMask |= NSWindowStyleMaskTitled | NSWindowStyleMaskResizable;
+    bool glass = configure_glass_titlebar(window, shell);
+    if (glass) {
+        // Reserve a native titlebar so the glass does not cover the search field.
+        window.styleMask &= ~NSWindowStyleMaskFullSizeContentView;
+    } else {
+        window.styleMask |= NSWindowStyleMaskFullSizeContentView;
+    }
     window.titleVisibility = NSWindowTitleHidden;
-    window.titlebarAppearsTransparent = YES;
+    window.titlebarAppearsTransparent = !glass;
     if (@available(macOS 11.0, *)) {
         window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
     }
@@ -285,11 +351,75 @@ bool rc_desktop_watch_quick_size(void *opaque, void *view) {
         name:NSWindowDidEndLiveResizeNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:shell selector:@selector(resized:)
         name:NSWindowDidEndLiveResizeNotification object:window];
-    return true;
+    return glass ? 1 : 0;
 }
 
 uintptr_t rc_desktop_window_id(void *view) {
     return (uintptr_t)(__bridge void *)window_for(view);
+}
+
+static bool configure_glass_titlebar(NSWindow *window, RCDesktopShell *quickShell) {
+    Class glassClass = NSClassFromString(@"NSGlassEffectView");
+    if (!glassClass || !(window.styleMask & NSWindowStyleMaskTitled) || !window.title.length) {
+        return false;
+    }
+    for (NSTitlebarAccessoryViewController *accessory in window.titlebarAccessoryViewControllers) {
+        if ([accessory isKindOfClass:RCGlassTitlebarController.class]) {
+            return true;
+        }
+    }
+
+    RCGlassTitlebarController *controller = [RCGlassTitlebarController new];
+    controller.shell = quickShell;
+    NSArray<NSControl *> *controls;
+    if (quickShell) {
+        NSButton *settings = [NSButton buttonWithTitle:@"设置" target:controller action:@selector(command:)];
+        NSButton *close = [NSButton buttonWithTitle:@"关闭" target:controller action:@selector(command:)];
+        settings.tag = RcSettings;
+        close.tag = RcQuickDismiss;
+        settings.bordered = NO;
+        close.bordered = NO;
+        controls = @[settings, close];
+    } else {
+        NSTextField *title = [NSTextField labelWithString:window.title];
+        title.font = [NSFont systemFontOfSize:NSFont.systemFontSize weight:NSFontWeightSemibold];
+        title.alignment = NSTextAlignmentCenter;
+        controls = @[title];
+    }
+    const CGFloat padding = 10;
+    const CGFloat height = 22;
+    const CGFloat gap = 8;
+    NSView *content = [NSView new];
+    CGFloat x = padding;
+    for (NSControl *control in controls) {
+        [control sizeToFit];
+        NSSize size = control.frame.size;
+        control.frame = NSMakeRect(x, (height - size.height) / 2, size.width, size.height);
+        [content addSubview:control];
+        x += size.width + gap;
+    }
+    const CGFloat width = x - gap + padding;
+    content.frame = NSMakeRect(0, 0, width, height);
+
+    NSView<RCGlassEffect> *glass = [[glassClass alloc] initWithFrame:content.bounds];
+    if (!glass) {
+        return false;
+    }
+    glass.cornerRadius = height / 2;
+    glass.contentView = content;
+    NSView *bar = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, width + 6, height)];
+    glass.autoresizingMask = NSViewMinYMargin | NSViewMaxYMargin;
+    [bar addSubview:glass];
+
+    controller.layoutAttribute = quickShell ? NSLayoutAttributeRight : NSLayoutAttributeLeft;
+    controller.view = bar;
+    window.titleVisibility = NSWindowTitleHidden;
+    [window addTitlebarAccessoryViewController:controller];
+    return true;
+}
+
+void rc_desktop_configure_titlebar(void *view) {
+    configure_glass_titlebar(window_for(view), nil);
 }
 
 bool rc_desktop_visible(void *view) {

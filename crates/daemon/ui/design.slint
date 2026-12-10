@@ -1,17 +1,18 @@
 export global Theme {
     in property <bool> dark;
     in property <bool> macos;
+    in property <bool> native-quick-toolbar;
     in property <color> accent: #16736e;
     in property <float> scale: 1;
-    out property <color> canvas: dark ? #151a20 : #f6f8fa;
-    out property <color> surface: dark ? #1d252d : #ffffff;
-    out property <color> rail: dark ? #11161b : #ecf1f4;
-    out property <color> line: dark ? #35414b : #d8e1e6;
+    out property <color> canvas: macos ? (dark ? #1c1c1e : #f5f5f7) : (dark ? #151a20 : #f6f8fa);
+    out property <color> surface: dark ? (macos ? #262628 : #1d252d) : #ffffff;
+    out property <color> rail: macos ? (dark ? #242426 : #ebebee) : (dark ? #11161b : #ecf1f4);
+    out property <color> line: macos ? (dark ? #39393d : #d9d9de) : (dark ? #35414b : #d8e1e6);
     out property <color> quick-outline: dark ? #8294a5 : #657988;
     out property <color> quick-inner-line: dark ? #354451 : #ffffff;
-    out property <color> ink: dark ? #edf3f7 : #18272e;
-    out property <color> muted: dark ? #aab8c3 : #526771;
-    out property <color> hover: dark ? #293540 : #edf2f5;
+    out property <color> ink: macos ? (dark ? #f3f3f5 : #1d1d20) : (dark ? #edf3f7 : #18272e);
+    out property <color> muted: macos ? (dark ? #aeaeb6 : #62626c) : (dark ? #aab8c3 : #526771);
+    out property <color> hover: macos ? (dark ? #323235 : #ededf0) : (dark ? #293540 : #edf2f5);
     out property <color> active: dark ? accent.mix(white, 0.5) : accent;
     out property <color> selected: surface.mix(active, dark ? 0.80 : 0.87);
     out property <color> warning: dark ? #ffbd84 : #954c1d;
@@ -51,7 +52,7 @@ export component ActionButton inherits Rectangle {
         primary ? (mouse.pressed ? Theme.accent.darker(0.18) : mouse.has-hover ? Theme.accent.brighter(0.09) : Theme.accent) :
         mouse.pressed ? Theme.line : selected && !toggle ? Theme.selected :
         mouse.has-hover ? Theme.hover : quiet ? transparent : Theme.surface;
-    if leading && selected : Rectangle {
+    if leading && selected && !Theme.macos : Rectangle {
         x: Theme.unit;
         width: 2px;
         height: parent.height - 4 * Theme.unit;

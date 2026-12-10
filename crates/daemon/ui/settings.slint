@@ -1,4 +1,4 @@
-import { AboutSlint, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { AboutSlint, ComboBox, LineEdit, Palette, ScrollView, Switch } from "std-widgets.slint";
 import { ActionButton, Meter, Note, Rule, SectionTitle, StatusBar, Theme } from "design.slint";
 
 export struct SettingRow {
@@ -27,9 +27,81 @@ export global PreferencesUi {
     in property <string> version;
     in property <string> platform-name: "Windows";
     in property <string> data-path;
+    in property <bool> native-dialogs;
+    in property <bool> confirm-clear;
     in property <bool> confirm-retention;
     callback edit(int, string);
     callback action(string);
+}
+
+component MacChoice inherits ContextMenuArea {
+    in property <SettingRow> field;
+    enabled: !PreferencesUi.busy && root.field.choices.length > 0;
+    vertical-stretch: 0;
+    min-width: 78px;
+    min-height: 26px * Theme.scale;
+
+    function open-choice() {
+        if (root.enabled) { root.show({ x: 0px, y: root.height + Theme.unit / 2 }); }
+    }
+
+    Menu {
+        for value[index] in root.field.choices : MenuItem {
+            property <bool> selected: index == root.field.choice;
+            title: value;
+            checkable: self.selected;
+            checked: self.selected;
+            changed selected => { self.checked = self.selected; }
+            activated => {
+                // The native menu toggles checked items. The form owns the selection.
+                self.checked = self.selected;
+                if (root.enabled && !self.selected) { PreferencesUi.edit(root.field.id, value); }
+            }
+        }
+    }
+    ActionButton {
+        enabled: root.enabled;
+        min-height: root.min-height;
+        border-radius: 5px * Theme.scale;
+        accessible-name: root.field.label;
+        accessible-role: combobox;
+        accessible-value: root.field.value;
+        accessible-expandable: true;
+        accessible-action-expand => { root.open-choice(); }
+        activated => { root.open-choice(); }
+    }
+    Text {
+        text: root.field.value;
+        x: 2 * Theme.unit;
+        width: max(0px, parent.width - 9 * Theme.unit);
+        height: parent.height;
+        vertical-alignment: center;
+        overflow: elide;
+        color: root.enabled ? Theme.ink : Theme.muted;
+        font-size: Theme.body;
+        accessible-role: none;
+    }
+    Rectangle {
+        x: parent.width - self.width - Theme.unit;
+        y: (parent.height - self.height) / 2;
+        width: 5 * Theme.unit;
+        height: 5 * Theme.unit;
+        border-radius: Theme.unit;
+        background: root.enabled ? Palette.accent-background : Theme.line;
+        Path {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 10px * Theme.scale;
+            height: 12px * Theme.scale;
+            viewbox-width: 10;
+            viewbox-height: 12;
+            commands: "M2 4 L5 1 L8 4 M2 8 L5 11 L8 8";
+            stroke: root.enabled ? Palette.accent-foreground : Theme.muted;
+            stroke-width: 1.2px * Theme.scale;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+        }
+    }
 }
 
 component PreferenceRow inherits VerticalLayout {
@@ -57,7 +129,17 @@ component PreferenceRow inherits VerticalLayout {
         VerticalLayout {
             width: (root.field.wide-editor ? 38 : 31) * Theme.unit;
             alignment: center;
-            if root.field.editor == 0 : ActionButton {
+            if root.field.editor == 0 && Theme.macos : HorizontalLayout {
+                padding-right: Theme.unit;
+                Rectangle { horizontal-stretch: 1; }
+                Switch {
+                    accessible-label: root.field.label;
+                    checked: root.field.value == "true";
+                    enabled: !PreferencesUi.busy;
+                    toggled => { PreferencesUi.edit(root.field.id, self.checked ? "true" : "false"); }
+                }
+            }
+            if root.field.editor == 0 && !Theme.macos : ActionButton {
                 label: root.field.value == "true" ? "已开启" : "已关闭";
                 accessible-name: root.field.label;
                 accessible-role: switch;
@@ -75,7 +157,8 @@ component PreferenceRow inherits VerticalLayout {
                 text: root.field.value;
                 edited(text) => { PreferencesUi.edit(root.field.id, text); }
             }
-            if root.field.editor == 2 : ComboBox {
+            if root.field.editor == 2 && Theme.macos : MacChoice { field: root.field; }
+            if root.field.editor == 2 && !Theme.macos : ComboBox {
                 preferred-width: 120px * Theme.scale;
                 min-width: 78px;
                 accessible-label: root.field.label;
@@ -92,9 +175,8 @@ component PreferenceRow inherits VerticalLayout {
 export component PreferencesBody inherits Rectangle {
     in property <int> section;
     private property <[string]> titles: ["", "", "常规", "储存", "隐私", "关于"];
-    private property <bool> confirm-clear;
     pure function group(id: int) -> string {
-        return id == 0 ? "启动与托盘"
+        return id == 0 ? (Theme.macos ? "启动与菜单栏" : "启动与托盘")
             : id == 3 ? "快捷面板与显示"
             : id == 9 ? "保留策略"
             : id == 12 ? "本机记录"
@@ -104,7 +186,7 @@ export component PreferencesBody inherits Rectangle {
             : id == 25 ? "运行状态"
             : "";
     }
-    changed section => { root.confirm-clear = false; }
+    changed section => { PreferencesUi.confirm-clear = false; }
     background: Theme.canvas;
     VerticalLayout {
         x: 4 * Theme.unit;
@@ -150,10 +232,17 @@ export component PreferencesBody inherits Rectangle {
                     padding-top: 2 * Theme.unit;
                     spacing: Theme.unit;
                     ActionButton { label: "压缩数据库"; enabled: !PreferencesUi.busy; activated => { PreferencesUi.action("compact"); } }
-                    ActionButton { label: "清空历史"; enabled: !PreferencesUi.busy; activated => { root.confirm-clear = true; } }
+                    ActionButton {
+                        label: "清空历史";
+                        enabled: !PreferencesUi.busy;
+                        activated => {
+                            if (PreferencesUi.native-dialogs) { PreferencesUi.action("request-clear"); }
+                            else { PreferencesUi.confirm-clear = true; }
+                        }
+                    }
                     Rectangle { horizontal-stretch: 1; }
                 }
-                if root.section == 3 && root.confirm-clear : Rectangle {
+                if root.section == 3 && PreferencesUi.confirm-clear : Rectangle {
                     background: Theme.surface;
                     border-width: 1px;
                     border-color: Theme.warning;
@@ -164,12 +253,12 @@ export component PreferencesBody inherits Rectangle {
                         Note { text: "清空此设备的剪贴板历史？此操作无法撤销。"; color: Theme.warning; }
                         HorizontalLayout {
                             spacing: Theme.unit;
-                            ActionButton { label: "取消"; activated => { root.confirm-clear = false; } }
+                            ActionButton { label: "取消"; activated => { PreferencesUi.confirm-clear = false; } }
                             ActionButton {
                                 label: "确认清理";
                                 primary: true;
                                 enabled: !PreferencesUi.busy;
-                                activated => { root.confirm-clear = false; PreferencesUi.action("clear"); }
+                                activated => { PreferencesUi.confirm-clear = false; PreferencesUi.action("clear"); }
                             }
                             Rectangle { horizontal-stretch: 1; }
                         }

@@ -142,6 +142,9 @@ impl View {
             (self.pending_show.get(), platform::handle(self.window()))
         {
             self.pending_show.set(None);
+            if matches!(&self.surface, Surface::Manager(_)) {
+                platform::configure_titlebar(handle);
+            }
             self.apply_show(handle, active);
         }
     }
@@ -194,6 +197,11 @@ impl View {
 
     pub fn set_dark(&self, dark: bool) {
         self.theme().set_dark(dark);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set_native_quick_toolbar(&self, enabled: bool) {
+        self.theme().set_native_quick_toolbar(enabled);
     }
 
     pub fn status(&self, message: &str) {

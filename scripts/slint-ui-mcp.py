@@ -145,10 +145,12 @@ def main():
                     reservation.bind(("127.0.0.1", 0))
                     port = reservation.getsockname()[1]
             fixture = args.fixture.resolve(strict=True)
+            data = json.loads(fixture.read_text(encoding="utf-8-sig"))
+            style = "cupertino" if data.get("preview-macos") else "fluent"
             source = Path(__file__).resolve().parents[1] / "tools/ui/preview.slint"
             env = dict(os.environ, SLINT_MCP_PORT=str(port), SLINT_BACKEND="winit-software")
             process = subprocess.Popen(
-                [str(args.viewer.resolve(strict=True)), "--edition", "1.19",
+                [str(args.viewer.resolve(strict=True)), "--edition", "1.19", "--style", style,
                  "--component", args.component, "--load-data", str(fixture), str(source)],
                 env=env,
             )

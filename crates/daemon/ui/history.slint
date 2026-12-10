@@ -179,8 +179,8 @@ export component HistoryBody inherits FocusScope {
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
-            if root.compact : ActionButton { label: "设置"; quiet: true; activated => { HistoryUi.command("settings"); } }
-            if root.compact : ActionButton { label: "关闭"; quiet: true; activated => { HistoryUi.command("close"); } }
+            if root.compact && !Theme.native-quick-toolbar : ActionButton { label: "设置"; quiet: true; activated => { HistoryUi.command("settings"); } }
+            if root.compact && !Theme.native-quick-toolbar : ActionButton { label: "关闭"; quiet: true; activated => { HistoryUi.command("close"); } }
             if !root.compact : ActionButton {
                 label: HistoryUi.pinned ? "已置顶" : "置顶窗口";
                 selected: HistoryUi.pinned;
@@ -327,10 +327,35 @@ export component HistoryBody inherits FocusScope {
                 enabled: HistoryUi.selection >= 0;
                 activated => { HistoryUi.copy(false); }
             }
-            if !root.compact : ActionButton {
+            if !root.compact && !Theme.macos : ActionButton {
                 label: "操作";
                 enabled: HistoryUi.selection >= 0;
                 activated => { operations.show(); }
+            }
+            if !root.compact && Theme.macos : native-operations := ContextMenuArea {
+                enabled: HistoryUi.selection >= 0;
+                min-width: operations-button.min-width;
+                min-height: operations-button.min-height;
+                horizontal-stretch: 0;
+                Menu {
+                    MenuItem {
+                        title: root.current.pinned ? "取消置顶" : "置顶";
+                        activated => { HistoryUi.command("pin"); }
+                    }
+                    MenuItem {
+                        title: root.current.favorite ? "取消收藏" : "收藏";
+                        activated => { HistoryUi.command("favorite"); }
+                    }
+                    MenuSeparator {}
+                    MenuItem { title: "删除"; activated => { HistoryUi.command("delete"); } }
+                }
+                operations-button := ActionButton {
+                    label: "操作";
+                    enabled: native-operations.enabled;
+                    accessible-expandable: true;
+                    accessible-action-expand => { native-operations.show({ x: 0px, y: self.height }); }
+                    activated => { native-operations.show({ x: 0px, y: self.height }); }
+                }
             }
             operations := PopupWindow {
                 y: -108px;

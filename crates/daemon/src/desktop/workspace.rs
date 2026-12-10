@@ -315,15 +315,13 @@ impl Drop for Shell {
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let state = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Surface).as_ref();
     if let Some(state) = state {
-        if matches!(msg, WM_DRAWITEM | WM_MEASUREITEM) {
-            if let Some(result) = state
-                .dark_menu
-                .get()
-                .as_ref()
-                .and_then(|style| style.handle_message(msg, lparam))
-            {
-                return result;
-            }
+        if let Some(result) = state
+            .dark_menu
+            .get()
+            .as_ref()
+            .and_then(|style| style.handle_message(msg, lparam))
+        {
+            return result;
         }
         let event = match msg {
             TRAY_CALLBACK => Some(Event::Tray(lparam)),

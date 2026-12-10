@@ -24,6 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETNONCLIENTMETRICS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_DRAWITEM, WM_MEASUREITEM,
 };
 
+// Win32 stores COLORREF channels in BGR order.
 const BACKGROUND: COLORREF = COLORREF(0x2b2622);
 const HIGHLIGHT: COLORREF = COLORREF(0x554941);
 const TEXT: COLORREF = COLORREF(0xfaf6f3);
@@ -45,6 +46,7 @@ struct MenuItem {
 }
 
 impl DarkMenu {
+    /// # Safety
     /// The names in `entries` must be static, null-terminated UTF-16 strings.
     pub unsafe fn new(point: POINT, entries: &[(u32, PCWSTR)]) -> Option<Self> {
         let mut contrast = HIGHCONTRASTW {
@@ -152,6 +154,8 @@ impl DarkMenu {
             .find(|item| std::ptr::from_ref(*item) as usize == data)
     }
 
+    /// # Safety
+    /// Drawing and measurement messages must carry their live Win32 structures.
     pub unsafe fn handle_message(&self, message: u32, lparam: LPARAM) -> Option<LRESULT> {
         match message {
             WM_MEASUREITEM => {

@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -9,7 +10,7 @@ from zipfile import ZipFile
 root = Path(sys.argv[1])
 destination = root / "assets"
 destination.mkdir(exist_ok=True)
-tag = "v0.1.0-beta.6"
+tag = os.environ["RELEASE_TAG"]
 mac_only = "--mac-only" in sys.argv[2:]
 
 def digest(path):

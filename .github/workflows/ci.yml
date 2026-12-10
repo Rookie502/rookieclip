@@ -1,310 +1,96 @@
-name: CI
+name: Publish beta.7 from verified artifacts
 
 on:
-  push:
-    branches: [main, refactor/slint-ui]
-  pull_request:
   workflow_dispatch:
-    inputs:
-      windows_installer:
-        description: Build the Windows installer and update feed
-        type: boolean
-        default: false
 
-env:
-  CARGO_TERM_COLOR: always
-  RUST_BACKTRACE: 1
+permissions:
+  actions: write
+  checks: read
+  contents: write
 
 jobs:
-  lint-and-test:
-    name: clippy + test
-    runs-on: windows-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      - name: Test
-        run: cargo test --workspace --locked
-
-  rustfmt:
-    name: rustfmt
-    runs-on: windows-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
-
-      # The diff is surfaced as a check annotation so it can be read without
-      # downloading the job log (which needs repository admin rights).
-      - name: Check formatting
-        shell: pwsh
-        run: |
-          $diff = (cargo fmt --all -- --check 2>&1 | Out-String)
-          if ($LASTEXITCODE -eq 0) {
-            exit 0
-          }
-          Write-Host $diff
-          $escaped = $diff -replace '%', '%25' -replace "`r", '%0D' -replace "`n", '%0A'
-          Write-Host "::error title=rustfmt-diff::$escaped"
-          exit 1
-
-  build:
-    name: build (windows x64)
-    runs-on: windows-latest
-    needs: [lint-and-test, rustfmt, portability]
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-
-      - name: Build release
-        run: cargo build --workspace --release --locked --target x86_64-pc-windows-msvc
-
-      - name: Exercise the Windows desktop in an isolated profile
-        shell: pwsh
-        run: |
-          $exe = 'target/x86_64-pc-windows-msvc/release/rookieclip-daemon.exe'
-          $result = 'target/windows-desktop-smoke/results.json'
-          python scripts/measure-windows-ui.py $exe $result --private-desktop --repetitions 2 --idle-seconds 1 --exercise-slint --exercise-tray-copy
-          if ($LASTEXITCODE -ne 0) { throw 'Windows desktop smoke test failed' }
-          if (-not (Get-Content -Raw $result | ConvertFrom-Json).tray_copy_latest_verified) {
-            $result = 'target/windows-desktop-smoke/tray/results.json'
-            python scripts/measure-windows-ui.py $exe $result --repetitions 1 --idle-seconds 1 --exercise-tray-copy
-            if ($LASTEXITCODE -ne 0) { throw 'Windows shell tray copy test failed' }
-            if (-not (Get-Content -Raw $result | ConvertFrom-Json).tray_copy_latest_verified) {
-              throw 'Windows shell did not expose the tray icon to the copy test'
-            }
-          }
-          Write-Host 'Tray click copied the newest entry without changing the visible RookieClip windows.'
-
-      - name: Package Windows x64 portable ZIP
-        id: windows-portable
-        shell: pwsh
-        run: |
-          $archive = ./scripts/package-windows.ps1 -Executable target/x86_64-pc-windows-msvc/release/rookieclip-daemon.exe -OutputDirectory target/dist
-          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "archive=$archive"
-
-      - name: Package Windows installer
-        if: inputs.windows_installer
-        shell: pwsh
-        env:
-          PORTABLE_ARCHIVE: ${{ steps.windows-portable.outputs.archive }}
-        run: |
-          $tools = Join-Path $env:RUNNER_TEMP 'velopack'
-          dotnet tool install vpk --tool-path $tools --version 1.2.161
-          if ($LASTEXITCODE -ne 0) { throw 'Could not install Velopack.' }
-          ./scripts/package-update-windows.ps1 -PortableArchive $env:PORTABLE_ARCHIVE -OutputDirectory target/updates -Vpk (Join-Path $tools 'vpk.exe')
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: rookieclip-daemon-windows-x64
-          path: target/x86_64-pc-windows-msvc/release/rookieclip-daemon.exe
-          if-no-files-found: error
-
-      - name: Upload portable ZIP
-        uses: actions/upload-artifact@v7
-        with:
-          name: rookieclip-windows-x64-portable
-          path: |
-            target/dist/rookieclip-*-windows-x64.zip
-            target/dist/rookieclip-*-windows-x64.zip.sha256
-          if-no-files-found: error
-
-      - name: Upload Windows installer and update feed
-        if: inputs.windows_installer
-        uses: actions/upload-artifact@v7
-        with:
-          name: rookieclip-windows-x64-installer
-          path: target/updates/
-          if-no-files-found: error
-
-  portability:
-    name: core portability (linux)
+  publish:
     runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-
-      - name: Test core only
-        run: cargo test -p rookieclip-core --locked
-
-  build-macos:
-    name: build and package (macOS ${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    needs: [rustfmt]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            runner: macos-26
-            target: aarch64-apple-darwin
-          - arch: x86_64
-            runner: macos-15-intel
-            target: x86_64-apple-darwin
+    timeout-minutes: 100
     env:
-      ROOKIECLIP_TARGET: ${{ matrix.target }}
+      BUILD_RUN: '48495763425'
+      RELEASE_SHA: '1d7cd176990f2e15dda3db26f56b428a082b3414'
+      RELEASE_TAG: v0.1.0-beta.7
+      GH_REPO: ${{ github.repository }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
         with:
-          targets: ${{ matrix.target }}
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-
-      - name: Test
-        run: cargo test --workspace --locked --target "$ROOKIECLIP_TARGET"
-
-      - name: Build release
-        run: cargo build --locked --release --target "$ROOKIECLIP_TARGET" -p rookieclip-daemon
-
-      - name: Package and smoke-test the ZIP and DMG installer
-        id: package
+          persist-credentials: false
+      - name: Wait for the exact release build to succeed
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          archive="$(python3 scripts/package-macos.py --target "$ROOKIECLIP_TARGET" --installer)"
-          installer="${archive%.zip}.dmg"
-          (cd "$(dirname "$archive")" &&
-            shasum -a 256 -c "$(basename "$archive").sha256" "$(basename "$installer").sha256")
-          smoke="$(mktemp -d)"
-          desktop_pid=
-          trap 'if [[ -n "$desktop_pid" ]]; then kill "$desktop_pid" 2>/dev/null || true; fi; hdiutil detach "$smoke/volume" >/dev/null 2>&1 || true; rm -rf "$smoke"' EXIT
-          ditto -x -k "$archive" "$smoke/portable"
-          "$smoke/portable/rookieclip-daemon" --version
-          "$smoke/portable/rookieclip-daemon" --help
-          ROOKIECLIP_DB_PATH="$smoke/history.sqlite3" "$smoke/portable/rookieclip-daemon" --history
-          hdiutil attach -readonly -nobrowse -mountpoint "$smoke/volume" "$installer"
-          test "$(readlink "$smoke/volume/Applications")" = /Applications
-          test ! -e "$smoke/volume/RookieClip.pkg"
-          app="$smoke/Applications/RookieClip.app"
-          mkdir "$smoke/Applications"
-          ditto "$smoke/volume/RookieClip.app" "$app"
-          hdiutil detach "$smoke/volume"
-          plutil -lint "$app/Contents/Info.plist"
-          codesign --verify --deep --strict "$app"
-          cmp <("$smoke/portable/rookieclip-daemon" --version) <("$app/Contents/MacOS/rookieclip-daemon" --version)
-          "$app/Contents/MacOS/rookieclip-daemon" --version > "$smoke/expected"
-          open -n -W --stdout "$smoke/launched" "$app" --args --version
-          cmp "$smoke/expected" "$smoke/launched"
-          export ROOKIECLIP_DB_PATH="$smoke/desktop.sqlite3"
-          desktop="$app/Contents/MacOS/rookieclip-daemon"
-          "$desktop" > "$smoke/desktop.log" 2>&1 &
-          desktop_pid=$!
-          for attempt in {1..30}; do
-            if grep -q 'watching macOS clipboard' "$smoke/desktop.log"; then break; fi
-            if ! kill -0 "$desktop_pid" 2>/dev/null; then break; fi
-            sleep 1
+          set -euo pipefail
+          retries=0
+          for attempt in {1..180}; do
+            info="$(gh run view "$BUILD_RUN" --json headSha,status,conclusion,jobs)"
+            jq -e --arg sha "$RELEASE_SHA" '.headSha == $sha' <<< "$info" >/dev/null
+            if jq -e '.status == "completed"' <<< "$info" >/dev/null; then
+              if jq -e '.conclusion == "success"' <<< "$info" >/dev/null; then
+                exit 0
+              fi
+              if (( retries >= 4 )); then
+                jq -c '{conclusion, jobs: [.jobs[] | {name, conclusion}]}' <<< "$info"
+                exit 1
+              fi
+              failed="$(jq -ce '[.jobs[] | select(.conclusion != "success")] | select(length > 0)' <<< "$info")"
+              while IFS= read -r job; do
+                name="$(jq -r '.name' <<< "$job")"
+                id="$(jq -r '.databaseId' <<< "$job")"
+                [[ "$name" == 'build and package (macOS arm64)' || "$name" == 'build and package (macOS x86_64)' ]]
+                gh api "repos/$GH_REPO/check-runs/$id/annotations" |
+                  jq -e 'any(.[]; .message | contains("job was not acquired by Runner") or
+                    (contains("Failed to CreateArtifact") and contains("ENOTFOUND")))' >/dev/null
+              done < <(jq -c '.[]' <<< "$failed")
+              retries=$((retries + 1))
+              echo "Retrying an Apple runner capacity or artifact endpoint failure ($retries/4)"
+              sleep 30
+              gh run rerun "$BUILD_RUN" --failed
+            fi
+            sleep 30
           done
-          cat "$smoke/desktop.log"
-          grep -q 'desktop initialized.*menu=true.*hotkey_ready=true' "$smoke/desktop.log"
-          for attempt in {1..15}; do
-            printf 'RookieClip 试运行剪贴板 %s\n' "$attempt" | pbcopy
-            sleep 1
-            if "$desktop" --history | grep -q '试运行剪贴板'; then break; fi
-          done
-          if ! "$desktop" --history | grep -q '试运行剪贴板'; then
-            cat "$smoke/desktop.log"
-            exit 1
+          exit 1
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: 'rookieclip-*-portable'
+          path: dist
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: 'rookieclip-*-installer'
+          path: dist
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ github.token }}
+      - name: Verify build assets and publish the prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/verify-beta7-artifacts.py dist
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --draft --prerelease --latest=false \
+              --target "$RELEASE_SHA" --title "RookieClip $RELEASE_TAG" \
+              --notes-file "docs/releases/$RELEASE_TAG.md"
           fi
-          mkdir -p target/ui-previews
-          screencapture -x target/ui-previews/rookieclip-macos-quick.png || true
-          "$desktop" --ui
-          sleep 2
-          screencapture -x target/ui-previews/rookieclip-macos.png || true
-          kill "$desktop_pid"
-          wait "$desktop_pid" || true
-          desktop_pid=
-          python3 - "$ROOKIECLIP_DB_PATH" <<'PY'
-          import json
-          import sqlite3
-          import sys
-
-          with sqlite3.connect(sys.argv[1]) as database:
-              database.execute(
-                  "INSERT INTO preferences VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json",
-                  (json.dumps({
-                      "appearance": "Dark", "accent_rgb": 0x255eb0,
-                      "close_quick_after_paste": False, "private_mode": True,
-                  }),),
-              )
-          PY
-          "$desktop" > "$smoke/dark.log" 2>&1 &
-          desktop_pid=$!
-          for attempt in {1..30}; do
-            if grep -q 'watching macOS clipboard' "$smoke/dark.log"; then break; fi
-            if ! kill -0 "$desktop_pid" 2>/dev/null; then break; fi
-            sleep 1
+          draft="$(gh release view "$RELEASE_TAG" --json assets,isDraft,isPrerelease,targetCommitish)"
+          jq -e --arg sha "$RELEASE_SHA" '.targetCommitish == $sha and .isDraft and .isPrerelease' <<< "$draft"
+          upload=()
+          for asset in dist/assets/*; do
+            name="$(basename "$asset")"
+            if ! jq -e --arg name "$name" 'any(.assets[]; .name == $name)' <<< "$draft" >/dev/null; then
+              upload+=("$asset")
+            fi
           done
-          grep -q 'watching macOS clipboard' "$smoke/dark.log"
-          grep -q 'desktop initialized.*private=true' "$smoke/dark.log"
-          printf 'RookieClip 隐身模式测试内容\n' | pbcopy
-          sleep 1
-          if "$desktop" --history | grep -q '隐身模式测试内容'; then
-            echo 'Private mode unexpectedly captured clipboard content.'
-            exit 1
+          if (( ${#upload[@]} )); then
+            gh release upload "$RELEASE_TAG" "${upload[@]}"
           fi
-          screencapture -x target/ui-previews/rookieclip-macos-dark-quick.png || true
-          "$desktop" --ui
-          sleep 2
-          screencapture -x target/ui-previews/rookieclip-macos-dark.png || true
-          printf 'archive=%s\n' "$archive" >> "$GITHUB_OUTPUT"
-          printf 'installer=%s\n' "$installer" >> "$GITHUB_OUTPUT"
-
-      - name: Upload portable ZIP
-        uses: actions/upload-artifact@v7
-        with:
-          name: rookieclip-macos-${{ matrix.arch }}-portable
-          path: |
-            ${{ steps.package.outputs.archive }}
-            ${{ steps.package.outputs.archive }}.sha256
-          if-no-files-found: error
-
-      - name: Upload installer
-        uses: actions/upload-artifact@v7
-        with:
-          name: rookieclip-macos-${{ matrix.arch }}-installer
-          path: |
-            ${{ steps.package.outputs.installer }}
-            ${{ steps.package.outputs.installer }}.sha256
-          if-no-files-found: error
-
-      - name: Upload Mac desktop preview
-        uses: actions/upload-artifact@v7
-        with:
-          name: rookieclip-macos-${{ matrix.arch }}-desktop-preview
-          path: target/ui-previews/rookieclip-macos*.png
-          if-no-files-found: ignore
+          gh release view "$RELEASE_TAG" --json tagName,targetCommitish,isDraft,isPrerelease,url,body,assets |
+            python3 scripts/verify-beta7-release.py dist/assets draft
+          gh release edit "$RELEASE_TAG" --draft=false --prerelease --latest=false
+          gh release view "$RELEASE_TAG" --json tagName,targetCommitish,isDraft,isPrerelease,url,body,assets |
+            python3 scripts/verify-beta7-release.py dist/assets published

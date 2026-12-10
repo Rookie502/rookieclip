@@ -36,6 +36,9 @@ static char appearance_context;
 - (void)click:(NSStatusBarButton *)button {
     NSEvent *event = NSApp.currentEvent;
     if (event.type == NSEventTypeRightMouseUp || (event.modifierFlags & NSEventModifierFlagControl)) {
+        if (@available(macOS 11.0, *)) {
+            self.menu.appearance = button.effectiveAppearance;
+        }
         [self.menu popUpMenuPositioningItem:nil atLocation:NSZeroPoint inView:button];
     } else {
         [self emit:RcTrayOpen];

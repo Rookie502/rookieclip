@@ -1,4 +1,4 @@
-name: Verify native tray theme adaptation
+name: Verify native tray menu appearance
 on:
   workflow_dispatch:
 permissions:
@@ -7,7 +7,7 @@ env:
   CARGO_TERM_COLOR: always
 jobs:
   windows:
-    name: Windows live tray theme switching
+    name: Windows native light and dark tray menu
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -15,14 +15,28 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - name: Build the Windows desktop and its icon resources
+      - name: Build the Windows desktop
         run: cargo build -p rookieclip-daemon --locked
       - uses: actions/upload-artifact@v7
         with:
-          name: rookieclip-windows-tray-verification
+          name: rookieclip-windows-menu-verification
           path: target/debug/rookieclip-daemon.exe
           if-no-files-found: error
-      - name: Exercise light and dark tray icons with both privacy states
-        run: python scripts/verify-tray-theme.py target/debug/rookieclip-daemon.exe
+      - name: Exercise the real tray popup
+        run: python scripts/verify-tray-menu.py target/debug/rookieclip-daemon.exe target/tray-menu
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: rookieclip-windows-menu-screenshots
+          path: target/tray-menu/*.png
       - name: Run Windows desktop tests
         run: cargo test -p rookieclip-daemon --locked
+  macos:
+    name: macOS native menu bar compilation
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compile the menu bar popup
+        run: cargo check -p rookieclip-daemon --locked --target x86_64-apple-darwin

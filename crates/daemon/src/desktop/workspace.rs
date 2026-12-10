@@ -1,6 +1,8 @@
 //! Hidden top-level Win32 window for Explorer broadcasts, tray and global hotkeys.
 
+use std::cell::Cell;
 use std::mem::size_of;
+use std::ptr;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use windows::core::{w, PCWSTR};
@@ -16,6 +18,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::platform::{self, WindowHandle, QUICK_SIZE, QUICK_WHEEL};
+use super::tray_menu::DarkMenu;
 use super::{focus::Target, Hotkey};
 
 const HOTKEY_ID: i32 = 1;
@@ -26,6 +29,12 @@ const TRAY_STARTUP: u32 = 322;
 const TRAY_EXIT: u32 = 323;
 const TRAY_PRIVATE: u32 = 324;
 const CLASS: PCWSTR = w!("RookieClip.Tray.v2");
+const TRAY_ITEMS: [(u32, PCWSTR); 4] = [
+    (TRAY_SETTINGS, w!("设置")),
+    (TRAY_STARTUP, w!("开机自启动")),
+    (TRAY_PRIVATE, w!("隐身模式")),
+    (TRAY_EXIT, w!("退出")),
+];
 
 pub enum TrayEvent {
     Open,
@@ -52,7 +61,7 @@ pub enum Event {
 pub struct Shell {
     hwnd: HWND,
     pub events: Receiver<Event>,
-    _surface: Box<Surface>,
+    surface: Box<Surface>,
     tray: bool,
     tray_dark: bool,
     hotkey: bool,
@@ -62,6 +71,7 @@ pub struct Shell {
 struct Surface {
     tx: Sender<Event>,
     taskbar_created: u32,
+    dark_menu: Cell<*const DarkMenu>,
 }
 
 impl Shell {
@@ -96,13 +106,14 @@ impl Shell {
         let surface = Box::new(Surface {
             tx,
             taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
+            dark_menu: Cell::new(ptr::null()),
         });
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&*surface as *const Surface) as isize) };
         let tray_dark = platform::tray_dark();
         Ok(Self {
             hwnd,
             events,
-            _surface: surface,
+            surface,
             tray: update_tray(hwnd, false, tray_dark, NIM_ADD),
             tray_dark,
             hotkey: false,
@@ -176,13 +187,29 @@ impl Shell {
         private_ready: bool,
     ) -> Option<TrayCommand> {
         unsafe {
-            let menu = tray_items(startup, startup_ready, self.private, private_ready).ok()?;
             let mut mouse = POINT::default();
             let _ = GetCursorPos(&mut mouse);
+            let style = if platform::tray_dark() {
+                DarkMenu::new(mouse, &TRAY_ITEMS)
+            } else {
+                None
+            };
+            let build =
+                |style| tray_items(startup, startup_ready, self.private, private_ready, style);
+            let (menu, style) = match build(style.as_ref()) {
+                Ok(menu) => (menu, style.as_ref()),
+                Err(_) if style.is_some() => (build(None).ok()?, None),
+                Err(_) => return None,
+            };
             let _ = SetForegroundWindow(self.hwnd);
+            // TrackPopupMenu delivers drawing messages synchronously while the
+            // attached style and accessible item names are still alive.
+            self.surface
+                .dark_menu
+                .set(style.map_or(ptr::null(), ptr::from_ref));
             let command = TrackPopupMenu(
                 menu,
-                TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
                 mouse.x,
                 mouse.y,
                 None,
@@ -190,6 +217,7 @@ impl Shell {
                 None,
             )
             .0;
+            self.surface.dark_menu.set(ptr::null());
             let _ = DestroyMenu(menu);
             let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
             match command as u32 {
@@ -220,32 +248,23 @@ fn tray_items(
     startup_ready: bool,
     private: bool,
     private_ready: bool,
+    style: Option<&DarkMenu>,
 ) -> windows::core::Result<HMENU> {
     let menu = unsafe { CreatePopupMenu()? };
     let checked = if startup { MF_CHECKED } else { MF_UNCHECKED };
     let available = if startup_ready { MF_ENABLED } else { MF_GRAYED };
     let private_state = (if private { MF_CHECKED } else { MF_UNCHECKED })
         | if private_ready { MF_ENABLED } else { MF_GRAYED };
-    let added = unsafe {
-        AppendMenuW(menu, MF_STRING, TRAY_SETTINGS as usize, w!("设置"))
-            .and_then(|()| {
-                AppendMenuW(
-                    menu,
-                    MF_STRING | checked | available,
-                    TRAY_STARTUP as usize,
-                    w!("开机自启动"),
-                )
-            })
-            .and_then(|()| {
-                AppendMenuW(
-                    menu,
-                    MF_STRING | private_state,
-                    TRAY_PRIVATE as usize,
-                    w!("隐身模式"),
-                )
-            })
-            .and_then(|()| AppendMenuW(menu, MF_STRING, TRAY_EXIT as usize, w!("退出")))
-    };
+    let states = [MF_ENABLED, checked | available, private_state, MF_ENABLED];
+    let added = (|| {
+        for ((id, label), state) in TRAY_ITEMS.into_iter().zip(states) {
+            unsafe { AppendMenuW(menu, MF_STRING | state, id as usize, label)? };
+        }
+        if let Some(style) = style {
+            style.apply(menu)?;
+        }
+        Ok(())
+    })();
     if let Err(error) = added {
         let _ = unsafe { DestroyMenu(menu) };
         return Err(error);
@@ -278,11 +297,7 @@ fn update_tray(hwnd: HWND, private: bool, dark: bool, operation: NOTIFY_ICON_MES
     for (slot, unit) in notify.szTip.iter_mut().zip(tip.encode_utf16()) {
         *slot = unit;
     }
-    let applied = unsafe { Shell_NotifyIconW(operation, &notify) }.as_bool();
-    if applied {
-        tracing::info!(private, dark, "verified tray appearance");
-    }
-    applied
+    unsafe { Shell_NotifyIconW(operation, &notify) }.as_bool()
 }
 
 impl Drop for Shell {
@@ -300,6 +315,16 @@ impl Drop for Shell {
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let state = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Surface).as_ref();
     if let Some(state) = state {
+        if matches!(msg, WM_DRAWITEM | WM_MEASUREITEM) {
+            if let Some(result) = state
+                .dark_menu
+                .get()
+                .as_ref()
+                .and_then(|style| style.handle_message(msg, lparam))
+            {
+                return result;
+            }
+        }
         let event = match msg {
             TRAY_CALLBACK => Some(Event::Tray(lparam)),
             WM_HOTKEY if wparam.0 == HOTKEY_ID as usize => Some(Event::Hotkey),
@@ -345,7 +370,7 @@ mod tray_tests {
     fn menu_displays_startup_and_private_mode_as_checked_when_enabled() -> windows::core::Result<()>
     {
         for enabled in [false, true] {
-            let menu = tray_items(enabled, true, enabled, true)?;
+            let menu = tray_items(enabled, true, enabled, true, None)?;
             let (count, ids, state, private_state) = unsafe {
                 let result = (
                     GetMenuItemCount(Some(menu)),

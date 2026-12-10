@@ -13,6 +13,8 @@ mod macos;
 mod platform;
 mod prefs;
 mod settings;
+#[cfg(windows)]
+mod tray_menu;
 mod view;
 #[cfg(windows)]
 mod wheel;

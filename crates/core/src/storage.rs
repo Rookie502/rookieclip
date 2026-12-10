@@ -1064,21 +1064,25 @@ fn read_entries(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
 
     fn with_history_path(test: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "rookieclip-history-{}-{stamp}.sqlite3",
-            std::process::id()
+        let root = std::env::temp_dir().join(format!(
+            "rookieclip-history-{}-{stamp}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
         ));
-        let result = test(&path);
-        let _ = std::fs::remove_file(path);
+        fs::create_dir(&root)?;
+        let result = test(&root.join("history.sqlite3"));
+        let _ = fs::remove_dir_all(root);
         result
     }
 

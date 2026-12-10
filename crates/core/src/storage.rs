@@ -192,6 +192,18 @@ pub struct PairedPeer {
 pub struct History(Connection, PathBuf);
 
 impl History {
+    /// A supervised restart must preserve the previous build's ability to open this database.
+    #[cfg(windows)]
+    pub fn check_update_schema(path: &Path) -> Result<()> {
+        if schema_version(&open_reader(path)?)? == SCHEMA_VERSION {
+            return Ok(());
+        }
+        Err(
+            io::Error::other("automatic restart requires a rollback-compatible history schema")
+                .into(),
+        )
+    }
+
     /// Creates or opens the history database for writing.
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent().filter(|path| !path.as_os_str().is_empty()) {

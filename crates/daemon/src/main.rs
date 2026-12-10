@@ -13,18 +13,24 @@ use rookieclip_core::storage::History;
 mod desktop;
 #[cfg(any(windows, target_os = "macos"))]
 mod sync;
+#[cfg(any(windows, target_os = "macos", test))]
+mod update_activity;
 #[cfg(windows)]
 mod updates;
 
 #[cfg(any(windows, target_os = "macos"))]
 enum CaptureEvent {
-    Local(rookieclip_core::clipboard::Capture),
+    Local(
+        rookieclip_core::clipboard::Capture,
+        Option<update_activity::Operation>,
+    ),
     Remote {
         payload: rookieclip_core::transport::ClipboardPayload,
         epoch: u64,
         sequence: u32,
         sync_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
         node_id: String,
+        activity: std::sync::Arc<update_activity::Operation>,
     },
 }
 
@@ -76,6 +82,7 @@ struct RemoteWrite {
     sequence: u32,
     due: std::time::Instant,
     sync_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    _activity: std::sync::Arc<update_activity::Operation>,
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -108,12 +115,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(target_os = "macos")]
         (None, None, None) if command.is_none() && launched_as_app() => {
             let path = history_path()?;
-            let launch = if History::preferences(&path)?.start_hidden {
+            let resumed = desktop::macos_updates::relaunch_in_background();
+            let launch = if resumed.is_some() || History::preferences(&path)?.start_hidden {
                 desktop::Launch::Hidden
             } else {
                 desktop::Launch::Quick
             };
-            desktop::run(path, false, launch)?;
+            desktop::run(path, resumed.unwrap_or(false), launch)?;
         }
         (None, None, None) if command.is_none() => capture(false)?,
         (Some("--sync"), None, None) => capture(true)?,
@@ -227,7 +235,7 @@ fn print_json_lines<T: serde::Serialize>(
 fn capture(networked: bool) -> rookieclip_core::Result<()> {
     let path = history_path()?;
     let preferences = std::sync::Arc::new(PreferenceState::new(History::preferences(&path)?));
-    capture_session(path, networked, preferences, None)
+    capture_session(path, networked, preferences, None, Default::default(), None)
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -236,6 +244,8 @@ fn capture_session(
     networked: bool,
     preferences: SharedPreferences,
     desktop: Option<(std::sync::mpsc::Receiver<sync::Request>, sync::Report)>,
+    activity: update_activity::Activity,
+    capture_ready: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> rookieclip_core::Result<()> {
     use std::collections::VecDeque;
     use std::sync::atomic::Ordering;
@@ -262,6 +272,7 @@ fn capture_session(
             Arc::clone(&control),
             output.clone(),
             preferences.clone(),
+            activity.clone(),
         )
     };
     let set_state = |state| {
@@ -305,10 +316,21 @@ fn capture_session(
         .spawn(move || commands(&command_control, command_writebacks))?;
     let reader_control = Arc::clone(&control);
     let reader_output = output.clone();
+    let reader_activity = activity.clone();
     let reader = thread::Builder::new()
         .name("clipboard-reader".into())
         .spawn(move || {
-            clipboard::watch(reader_output, &reader_control, &source, CaptureEvent::Local)
+            clipboard::watch_with_ready(
+                reader_output,
+                &reader_control,
+                &source,
+                |capture| CaptureEvent::Local(capture, reader_activity.begin()),
+                || {
+                    if let Some(ready) = capture_ready {
+                        ready.store(true, Ordering::Release);
+                    }
+                },
+            )
         })?;
 
     // In the headless host, the main thread owns all database writes.
@@ -319,8 +341,10 @@ fn capture_session(
     while !reader.is_finished() {
         let updated_settings = preferences.read().unwrap().storage();
         if updated_settings != settings {
-            settings = updated_settings;
-            prune_history(&mut history, &settings);
+            if let Some(_operation) = activity.begin() {
+                settings = updated_settings;
+                prune_history(&mut history, &settings);
+            }
         }
         if let Some((requests, _)) = &desktop {
             if let Ok(request) = requests.try_recv() {
@@ -361,7 +385,7 @@ fn capture_session(
         } else {
             1000
         })) {
-            Ok(CaptureEvent::Local(capture)) if control.accepts(&capture) => {
+            Ok(CaptureEvent::Local(capture, Some(_activity))) if control.accepts(&capture) => {
                 let pref = preferences.read().unwrap().clone();
                 let content = &capture.content;
                 if pref.private_mode
@@ -410,7 +434,7 @@ fn capture_session(
                         if recent_remote.iter().any(|(received, _)| *received == hash) {
                             tracing::debug!("suppressed recently received clipboard content");
                         } else {
-                            if session.outbound.try_send(payload).is_err() {
+                            if !session.send(payload) {
                                 tracing::warn!("Tailscale send queue is unavailable");
                             }
                         }
@@ -423,6 +447,7 @@ fn capture_session(
                 sequence,
                 sync_active,
                 node_id,
+                activity,
             }) if sync_active.load(Ordering::Acquire) && control.is_current(epoch) => {
                 let pref = preferences.read().unwrap().clone();
                 if pref.private_mode {
@@ -454,6 +479,7 @@ fn capture_session(
                         sequence,
                         due,
                         sync_active,
+                        _activity: activity,
                     }))
                     .is_err()
                 {
@@ -471,7 +497,9 @@ fn capture_session(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
-        prune_history(&mut history, &settings);
+        if let Some(_operation) = activity.begin() {
+            prune_history(&mut history, &settings);
+        }
         last_cleanup = Instant::now();
     }
     reader

@@ -105,6 +105,7 @@ pub fn writeback_if(
     platform::write(content, source, sequence, permitted)
 }
 
+pub use platform::watch_with_ready;
 pub use platform::{sequence, watch};
 
 /// Applies received content only if capture is still active and the clipboard

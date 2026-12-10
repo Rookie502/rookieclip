@@ -2,6 +2,8 @@
 """Package a native RookieClip release binary and its distribution notices."""
 
 import argparse
+import base64
+import binascii
 import hashlib
 import json
 from pathlib import Path
@@ -10,6 +12,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from urllib.parse import urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile
 
 
@@ -78,8 +81,9 @@ def write_checksum(path):
     return checksum
 
 
-def create_app(volume, executable, version, identifier, documents, notices_text):
-    app = volume / f"{APP_NAME}.app"
+def create_app(volume, executable, version, identifier, documents, notices_text, sparkle=None,
+               *, app_name=APP_NAME, plist_overrides=None):
+    app = volume / f"{app_name}.app"
     contents = app / "Contents"
     binaries = contents / "MacOS"
     binaries.mkdir(parents=True)
@@ -106,10 +110,29 @@ def create_app(volume, executable, version, identifier, documents, notices_text)
                 str(iconset / f"icon_{size}x{size}{suffix}.png"))
     run("iconutil", "-c", "icns", str(iconset), "-o", str(resources / f"{APP_NAME}.icns"))
     bundle_version = version.split("+", 1)[0].split("-", 1)[0]
+    update_settings = {}
+    if sparkle:
+        framework, feed_url, public_key, build_number = sparkle
+        frameworks = contents / "Frameworks"
+        frameworks.mkdir()
+        bundled_framework = frameworks / "Sparkle.framework"
+        run("ditto", str(framework), str(bundled_framework))
+        shutil.copy2(framework.parent / "LICENSE", resources / "SPARKLE-LICENSE.txt")
+        update_settings = {
+            "CFBundleVersion": build_number,
+            "SUFeedURL": feed_url,
+            "SUPublicEDKey": public_key,
+            "SUEnableAutomaticChecks": True,
+            "SUAutomaticallyUpdate": True,
+            "SUScheduledCheckInterval": 6 * 60 * 60,
+            "SUVerifyUpdateBeforeExtraction": True,
+            "SURequireSignedFeed": True,
+            "SUSignedFeedFailureExpirationInterval": 0,
+        }
     with (contents / "Info.plist").open("wb") as stream:
         plistlib.dump({
-            "CFBundleName": APP_NAME,
-            "CFBundleDisplayName": APP_NAME,
+            "CFBundleName": app_name,
+            "CFBundleDisplayName": app_name,
             "CFBundleExecutable": PACKAGE,
             "CFBundleIdentifier": identifier,
             "CFBundleIconFile": f"{APP_NAME}.icns",
@@ -118,10 +141,44 @@ def create_app(volume, executable, version, identifier, documents, notices_text)
             "CFBundleShortVersionString": bundle_version,
             "CFBundleVersion": bundle_version,
             "LSUIElement": True,
+            **update_settings,
+            **(plist_overrides or {}),
         }, stream)
     for code in (daemon, app):
         run("codesign", "--force", "--sign", "-", str(code))
     (volume / "Applications").symlink_to("/Applications")
+    return app
+
+
+def sparkle_settings(args, parser):
+    values = (args.sparkle_framework, args.update_feed_url, args.update_public_key, args.build_number)
+    if all(value is None for value in values):
+        return None
+    if not args.installer or not all(values):
+        parser.error("Sparkle requires --installer, --sparkle-framework, --update-feed-url, "
+                     "--update-public-key and --build-number")
+    framework, feed_url, public_key, build_number = values
+    framework = framework.resolve()
+    if framework.name != "Sparkle.framework" or not (framework / "Sparkle").is_file():
+        parser.error("--sparkle-framework must point to a Sparkle.framework bundle")
+    if not (framework.parent / "LICENSE").is_file():
+        parser.error("keep the Sparkle distribution LICENSE beside Sparkle.framework")
+    with (framework / "Resources" / "Info.plist").open("rb") as stream:
+        sparkle_version = plistlib.load(stream)["CFBundleShortVersionString"]
+    version_parts = re.fullmatch(r"2\.(\d+)\.(\d+)", sparkle_version)
+    if not version_parts or tuple(map(int, version_parts.groups())) < (9, 6):
+        parser.error("use a stable Sparkle 2 release, version 2.9.6 or newer")
+    feed = urlsplit(feed_url)
+    if feed.scheme != "https" or not feed.hostname or feed.username or feed.password:
+        parser.error("--update-feed-url must be an HTTPS URL without credentials")
+    try:
+        if len(base64.b64decode(public_key, validate=True)) != 32:
+            raise ValueError("unexpected key length")
+    except (binascii.Error, ValueError):
+        parser.error("--update-public-key must be the base64-encoded Sparkle Ed25519 public key")
+    if not re.fullmatch(r"[1-9][0-9]*", build_number):
+        parser.error("--build-number must be a positive integer and increase with each release")
+    return framework, feed_url, public_key, build_number
 
 
 def main():
@@ -131,6 +188,10 @@ def main():
     parser.add_argument("--output-directory", type=Path, help="defaults to Cargo's dist directory")
     parser.add_argument("--installer", action="store_true", help="also build a drag-to-Applications DMG")
     parser.add_argument("--bundle-id", default=DEFAULT_BUNDLE_ID)
+    parser.add_argument("--sparkle-framework", type=Path)
+    parser.add_argument("--update-feed-url")
+    parser.add_argument("--update-public-key")
+    parser.add_argument("--build-number")
     args = parser.parse_args()
     target = args.target
     if target is None:
@@ -139,6 +200,7 @@ def main():
         parser.error(f"unsupported macOS target: {target}")
     if args.installer and not re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", args.bundle_id):
         parser.error("bundle ID must be a reverse-DNS identifier")
+    sparkle = sparkle_settings(args, parser)
 
     metadata = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1",
                               "--filter-platform", target))
@@ -174,11 +236,17 @@ def main():
         if args.installer:
             volume = staging / "volume"
             volume.mkdir()
-            create_app(volume, executable, version, args.bundle_id, documents, notices_text)
+            app = create_app(volume, executable, version, args.bundle_id, documents, notices_text,
+                             sparkle)
             disk_image = staging / f"{name}.dmg"
             run("hdiutil", "create", "-srcfolder", str(volume), "-volname", APP_NAME,
                 "-format", "UDZO", str(disk_image))
             artifacts.append(disk_image)
+            if sparkle:
+                update_archive = staging / f"{name}.app.zip"
+                run("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent",
+                    str(app), str(update_archive))
+                artifacts.append(update_archive)
         for artifact in artifacts:
             checksum = write_checksum(artifact)
             artifact.replace(output / artifact.name)

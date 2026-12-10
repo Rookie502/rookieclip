@@ -92,6 +92,19 @@ cargo build --locked --release --target "$target" -p rookieclip-daemon
 python3 scripts/package-macos.py --target "$target" --installer
 ```
 
+macOS 自动更新预览包可以在打包时提供 Sparkle 2.9.6 或更新的 2.x 稳定版框架、该架构的 HTTPS appcast 地址、Sparkle Ed25519 公钥和递增构建号。解压 Sparkle 官方发布包后，将许可证留在框架旁边。
+
+```sh
+python3 scripts/package-macos.py --target "$target" --installer \
+  --sparkle-framework /path/to/Sparkle.framework \
+  --update-feed-url https://updates.example.com/mac/arm64/appcast.xml \
+  --update-public-key "$ROOKIECLIP_SPARKLE_PUBLIC_KEY" --build-number 9
+```
+
+用 Sparkle 工具签署生成的 `.app.zip` 和 appcast，然后将二者放在配置的发布地址。每个架构使用自己的 appcast。将预览 DMG 里的应用安装到当前用户可写的位置后，应用每六小时检查更新，并在剪贴板和窗口空闲时静默切换。首次打开按 macOS 提示完成授权。在接入公开发布前，用正式打包产物连续升级两个版本，确认辅助功能、登录项和配对钥匙串。
+
+测试 ad-hoc 签名升级前后的自动粘贴授权时，可以用隔离的测试构建和本机更新源。 [macOS 授权测试步骤](docs/macos-sparkle-test.md)
+
 脚本从 Cargo 读取版本和构建目录，默认把包放在该目录的 `dist` 下。可用 `--executable`、`--output-directory` 和 `--bundle-id` 指定程序、输出目录和应用标识。
 
 Slint Viewer 可直接打开源码、热重载或输出实际渲染的 PNG。预览脚本、MCP 交互验证与 Windows 基准命令见 [Slint 开发说明](docs/slint-ui.md)。

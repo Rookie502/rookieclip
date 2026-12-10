@@ -369,6 +369,12 @@ pub(super) struct Page {
 }
 
 impl Page {
+    pub(super) fn update_idle(&self) -> bool {
+        !self.busy
+            && self.pairing.is_none()
+            && !matches!(*self.report.lock().unwrap(), State::Starting)
+    }
+
     pub fn new(
         ui: ManagerWindow,
         path: PathBuf,

@@ -9,6 +9,9 @@ mod instance;
 #[cfg(target_os = "macos")]
 #[path = "desktop/macos/native.rs"]
 mod macos;
+#[cfg(target_os = "macos")]
+#[path = "desktop/macos/updates.rs"]
+pub(super) mod macos_updates;
 #[cfg_attr(target_os = "macos", path = "desktop/macos/platform.rs")]
 mod platform;
 mod prefs;
@@ -34,6 +37,7 @@ use self::assets::{Cache, Key, Visual};
 use self::focus::Target;
 use self::instance::Instance;
 use self::view::View;
+use crate::update_activity::{Activity, Operation, QuietPeriod};
 use crate::{PreferenceState, SharedPreferences};
 use rookieclip_core::clipboard;
 use rookieclip_core::config::{Preferences, TrayClickAction};
@@ -56,6 +60,16 @@ pub(super) fn run(
     networked: bool,
     launch: Launch,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    let mut probe = rookieclip_daemon::handoff::Probe::from_env().map(|probe| (probe, false));
+    #[cfg(windows)]
+    if probe.is_some() {
+        History::check_update_schema(&path)?;
+    }
+    #[cfg(windows)]
+    let register_now = probe.is_none();
+    #[cfg(target_os = "macos")]
+    let register_now = true;
     let Some(instance_guard) = Instance::acquire(&path, launch)? else {
         return Ok(());
     };
@@ -63,10 +77,10 @@ pub(super) fn run(
     let initial = History::preferences(&path)?;
     let shared = Arc::new(PreferenceState::new(initial.clone()));
     let override_hotkey = std::env::var("ROOKIECLIP_HOTKEY").ok();
-    let mut hotkey = override_hotkey
+    let hotkey = override_hotkey
         .clone()
         .unwrap_or_else(|| initial.hotkey.clone());
-    let parsed = parse_hotkey(&hotkey)?;
+    let _ = parse_hotkey(&hotkey)?;
     let mut shell = workspace::Shell::new()?;
     shell.set_private_mode(initial.private_mode);
     let manager = ManagerWindow::new()?;
@@ -83,15 +97,12 @@ pub(super) fn run(
         pane.view.appearance(&initial, dark);
         pane.view.set_reduce_motion(reduce_motion);
     }
-    let mut hotkey_ready = shell.register_hotkey(parsed);
-    if !hotkey_ready && override_hotkey.is_none() && parsed == parse_hotkey("Alt+V")? {
-        let fallback = "Alt+Shift+V";
-        if shell.register_hotkey(parse_hotkey(fallback)?) {
-            hotkey = fallback.into();
-            hotkey_ready = true;
-        }
-    }
-    if !hotkey_ready {
+    let (hotkey, hotkey_ready) = if register_now {
+        register_startup_hotkey(&mut shell, &hotkey, override_hotkey.is_none())
+    } else {
+        (hotkey, false)
+    };
+    if register_now && !hotkey_ready {
         tracing::warn!(%hotkey, "global hotkey unavailable; set ROOKIECLIP_HOTKEY to choose another");
     }
     tracing::info!(menu = shell.has_tray(), %hotkey, hotkey_ready, private = initial.private_mode, "desktop initialized");
@@ -120,6 +131,10 @@ pub(super) fn run(
         .name("history-visuals".into())
         .spawn(move || assets::worker(&image_path, image_work, image_updates))?;
     let capture_preferences = shared.clone();
+    let update_activity = Activity::default();
+    let capture_activity = update_activity.clone();
+    let capture_ready = Arc::new(AtomicBool::new(false));
+    let reader_ready = capture_ready.clone();
     thread::Builder::new()
         .name("history-ui-capture".into())
         .spawn(move || {
@@ -128,6 +143,8 @@ pub(super) fn run(
                 networked,
                 capture_preferences,
                 Some((commands, report.clone())),
+                capture_activity,
+                Some(reader_ready),
             ) {
                 tracing::warn!(%error, "could not start clipboard capture");
                 *report.lock().unwrap() = crate::sync::State::Failed(error.to_string());
@@ -202,6 +219,9 @@ pub(super) fn run(
         pending_delete: None,
         serial: 0,
         hotkey_ready,
+        update_activity,
+        capture_ready,
+        exit_requested: false,
         hotkey_note: if hotkey_ready {
             platform::display_hotkey(&hotkey)
         } else {
@@ -209,28 +229,130 @@ pub(super) fn run(
         },
     };
     #[cfg(windows)]
-    let pending_update = crate::updates::start();
+    let updater = Rc::new(RefCell::new(crate::updates::start()));
     #[cfg(windows)]
-    if pending_update.is_some() && ui.applied.start_on_login {
+    if updater.borrow().is_some() && ui.applied.start_on_login {
         if let Err(error) = prefs::set_startup(&ui.applied) {
             tracing::warn!(%error, "could not move the startup entry to the installed copy");
         }
     }
     let timer = Timer::default();
     let mut launch = Some(launch);
+    #[cfg(windows)]
+    let timer_updater = Rc::clone(&updater);
+    #[cfg(target_os = "macos")]
+    let updater = macos_updates::Updater::start();
+    let mut quiet = QuietPeriod::default();
+    let mut restart = None;
     timer.start(TimerMode::Repeated, Duration::from_millis(20), move || {
+        #[cfg(windows)]
+        if restart.is_some() {
+            return;
+        }
+        #[cfg(windows)]
+        if let Some((handoff, reported)) = probe.as_mut() {
+            if !*reported && ui.capture_ready.load(Ordering::Acquire) {
+                *reported = handoff.ready().is_ok();
+            }
+            let Some(open_quick) = handoff.released() else {
+                return;
+            };
+            let (registered, succeeded) =
+                register_startup_hotkey(&mut ui.shell, &hotkey, !ui.override_hotkey);
+            ui.hotkey_ready = succeeded;
+            ui.hotkey_note = platform::display_hotkey(&registered);
+            if !succeeded {
+                ui.hotkey_note.push_str(" 已被占用");
+            }
+            ui.registered_hotkey = succeeded.then_some(registered);
+            let _ = handoff.accepted();
+            if open_quick {
+                launch = Some(Launch::Quick);
+            }
+            probe = None;
+        }
         match launch.take() {
             Some(Launch::Quick) => ui.open_quick(QuickOpen::Show),
             Some(Launch::History) => ui.open_history(),
             Some(Launch::Hidden) if !ui.hotkey_ready && !ui.shell.has_tray() => ui.open_history(),
             _ => {}
         }
-        ui.tick()
+        ui.tick();
+        #[cfg(windows)]
+        let ready = timer_updater
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(crate::updates::Updates::ready);
+        #[cfg(target_os = "macos")]
+        let ready = updater.as_ref().is_some_and(macos_updates::Updater::ready);
+        #[cfg(target_os = "macos")]
+        if restart.is_some() {
+            if updater
+                .as_ref()
+                .is_some_and(macos_updates::Updater::installing)
+            {
+                return;
+            }
+            restart = None;
+        }
+        let sequence = (ready && ui.update_idle()).then(clipboard::sequence);
+        if !quiet.elapsed(sequence, Instant::now()) {
+            return;
+        }
+        let Some(reservation) = ui.update_activity.reserve_restart() else {
+            return;
+        };
+        #[cfg(windows)]
+        let handoff_hotkey = ui
+            .registered_hotkey
+            .as_deref()
+            .and_then(|key| parse_hotkey(key).ok())
+            .map(|key| (key.modifiers, key.key));
+        #[cfg(windows)]
+        if timer_updater.borrow_mut().as_mut().is_some_and(|updater| {
+            updater.restart(
+                networked,
+                handoff_hotkey,
+                platform::apply_appearance(ui.applied.appearance),
+            )
+        }) {
+            restart = Some(reservation);
+            let _ = slint::quit_event_loop();
+        }
+        #[cfg(target_os = "macos")]
+        if updater
+            .as_ref()
+            .is_some_and(|updater| updater.install(networked))
+        {
+            restart = Some(reservation);
+        }
     });
     slint::run_event_loop_until_quit()?;
     #[cfg(windows)]
-    crate::updates::apply_on_exit(pending_update);
+    if let Some(updater) = updater.borrow_mut().as_mut() {
+        updater.apply_on_exit();
+    }
     Ok(())
+}
+
+fn register_startup_hotkey(
+    shell: &mut workspace::Shell,
+    desired: &str,
+    fallback: bool,
+) -> (String, bool) {
+    let Ok(key) = parse_hotkey(desired) else {
+        return (desired.into(), false);
+    };
+    if shell.register_hotkey(key) {
+        return (desired.into(), true);
+    }
+    if fallback && parse_hotkey("Alt+V").ok() == Some(key) {
+        let alternate = "Alt+Shift+V";
+        if parse_hotkey(alternate).is_ok_and(|key| shell.register_hotkey(key)) {
+            return (alternate.into(), true);
+        }
+    }
+    (desired.into(), false)
 }
 
 enum UiAction {
@@ -318,7 +440,7 @@ enum WriteTarget {
 
 enum Work {
     Recent,
-    CopyLatest(u32),
+    CopyLatest(u32, Operation),
     CopyPairingCode {
         code: String,
         available: Arc<AtomicBool>,
@@ -333,8 +455,9 @@ enum Work {
     Write {
         ticket: u64,
         target: WriteTarget,
+        activity: Operation,
     },
-    Manage(HistoryAction),
+    Manage(HistoryAction, Operation),
 }
 
 enum Event {
@@ -414,7 +537,7 @@ fn worker(
     for job in work {
         let history_limit = preferences.read().unwrap().history_entries.min(2500);
         let event = match job {
-            Work::CopyLatest(clipboard_sequence) => {
+            Work::CopyLatest(clipboard_sequence, _activity) => {
                 sequence = sequence.wrapping_add(1);
                 match write_latest(path, sequence, || {
                     clipboard::sequence() == clipboard_sequence
@@ -450,7 +573,7 @@ fn worker(
                 let _ = reply.send(result);
                 continue;
             }
-            Work::Manage(action) => Event::Managed(
+            Work::Manage(action, _activity) => Event::Managed(
                 History::open(path)
                     .and_then(|h| h.apply_history_action(action))
                     .map_err(|error| error.to_string()),
@@ -468,7 +591,11 @@ fn worker(
                 entries: History::summaries(path, &keyword, history_limit)
                     .map_err(|err| err.to_string()),
             },
-            Work::Write { ticket, target } => {
+            Work::Write {
+                ticket,
+                target,
+                activity: _activity,
+            } => {
                 sequence = sequence.wrapping_add(1);
                 Event::Wrote {
                     ticket,
@@ -639,9 +766,24 @@ struct Desktop {
     serial: u64,
     hotkey_ready: bool,
     hotkey_note: String,
+    update_activity: Activity,
+    capture_ready: Arc<AtomicBool>,
+    exit_requested: bool,
 }
 
 impl Desktop {
+    fn update_idle(&self) -> bool {
+        !self.exit_requested
+            && self.capture_ready.load(Ordering::Acquire)
+            && self.panes.iter().all(|pane| !pane.view.visible())
+            && self.selecting.is_none()
+            && self.restoring.is_none()
+            && self.quick_requested.is_none()
+            && self.pending_delete.is_none()
+            && self.preferences.private_available()
+            && self.settings.update_idle()
+    }
+
     fn platform_event(&mut self, event: workspace::Event) {
         match event {
             workspace::Event::Hotkey => self.open_quick(QuickOpen::Toggle),
@@ -693,6 +835,7 @@ impl Desktop {
                 }
             }
             workspace::Event::Exit => {
+                self.exit_requested = true;
                 let _ = slint::quit_event_loop();
             }
         }
@@ -707,6 +850,7 @@ impl Desktop {
             }
             workspace::TrayCommand::Private => self.preferences.toggle_private(),
             workspace::TrayCommand::Exit => {
+                self.exit_requested = true;
                 let _ = slint::quit_event_loop();
             }
         }
@@ -780,11 +924,12 @@ impl Desktop {
             TrayClickAction::History => self.open_history(),
             TrayClickAction::TogglePrivate => self.preferences.toggle_private(),
             TrayClickAction::CopyLatest => {
-                if self
-                    .jobs
-                    .try_send(Work::CopyLatest(clipboard::sequence()))
-                    .is_err()
-                {
+                let sent = self.update_activity.begin().is_some_and(|activity| {
+                    self.jobs
+                        .try_send(Work::CopyLatest(clipboard::sequence(), activity))
+                        .is_ok()
+                });
+                if !sent {
                     tracing::debug!("history worker unavailable for status icon copy");
                 }
             }
@@ -964,7 +1109,11 @@ impl Desktop {
     }
 
     fn manage(&self, pane: usize, action: HistoryAction) {
-        if self.jobs.try_send(Work::Manage(action)).is_err() {
+        let sent = self
+            .update_activity
+            .begin()
+            .is_some_and(|activity| self.jobs.try_send(Work::Manage(action, activity)).is_ok());
+        if !sent {
             self.panes[pane].view.status("历史正在处理，请稍后重试");
         }
     }
@@ -1059,7 +1208,16 @@ impl Desktop {
             WriteTarget::Latest { cancelled, .. } => Some(Arc::clone(cancelled)),
         };
         let pane = &self.panes[index];
-        if self.jobs.try_send(Work::Write { ticket, target }).is_ok() {
+        let sent = self.update_activity.begin().is_some_and(|activity| {
+            self.jobs
+                .try_send(Work::Write {
+                    ticket,
+                    target,
+                    activity,
+                })
+                .is_ok()
+        });
+        if sent {
             pane.view.status("正在写入剪贴板…");
             self.selecting = Some(Selection {
                 pane: index,
@@ -1077,6 +1235,9 @@ impl Desktop {
     fn tick(&mut self) {
         while let Ok(event) = self.shell.events.try_recv() {
             self.platform_event(event);
+            if self.exit_requested {
+                return;
+            }
         }
         while let Ok(event) = self.actions.try_recv() {
             self.action(event);

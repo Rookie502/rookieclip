@@ -75,8 +75,19 @@ pub fn watch<T>(
     source: &[u8; 32],
     event: impl Fn(Capture) -> T,
 ) -> Result<()> {
+    watch_with_ready(output, control, source, event, || {})
+}
+
+pub fn watch_with_ready<T>(
+    output: SyncSender<T>,
+    control: &CaptureControl,
+    source: &[u8; 32],
+    event: impl Fn(Capture) -> T,
+    ready: impl FnOnce(),
+) -> Result<()> {
     let mut last = sequence();
     tracing::info!("watching macOS clipboard");
+    ready();
     loop {
         thread::sleep(POLL_INTERVAL);
         let current = sequence();

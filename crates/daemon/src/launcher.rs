@@ -9,6 +9,14 @@ fn main() -> std::process::ExitCode {
     use windows::Win32::System::Threading::CREATE_NO_WINDOW;
     use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
 
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--supervise-update")) {
+        return if rookieclip_daemon::handoff::supervise().is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+
     // Velopack calls this executable during install and update hooks.
     velopack::VelopackApp::build()
         .set_auto_apply_on_startup(false)
@@ -19,9 +27,18 @@ fn main() -> std::process::ExitCode {
         let directory = current
             .parent()
             .ok_or_else(|| io::Error::other("找不到程序目录"))?;
+        let mut args = std::env::args_os().skip(1);
+        let first = args.next();
+        let hidden = first.as_deref() == Some(std::ffi::OsStr::new("--panel"));
         Command::new(directory.join("rookieclip-daemon.exe"))
-            .arg("--popup")
-            .args(std::env::args_os().skip(1).filter(|arg| arg == "--sync"))
+            .arg(if hidden { "--panel" } else { "--popup" })
+            .args(
+                first
+                    .into_iter()
+                    .chain(args)
+                    .filter(|arg| arg == "--sync")
+                    .take(1),
+            )
             .creation_flags(CREATE_NO_WINDOW.0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

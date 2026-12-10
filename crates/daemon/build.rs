@@ -23,9 +23,11 @@ fn main() {
     }
     if target.as_deref() == Ok("macos") {
         let desktop_source = "src/desktop/macos/desktop.m";
+        let update_source = "src/desktop/macos/updates.m";
         println!("cargo:rerun-if-changed={desktop_source}");
+        println!("cargo:rerun-if-changed={update_source}");
         cc::Build::new()
-            .file(desktop_source)
+            .files([desktop_source, update_source])
             .flag("-fobjc-arc")
             .compile("rookieclip_macos_desktop");
         for framework in [

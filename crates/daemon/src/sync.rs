@@ -176,11 +176,20 @@ pub(super) struct Request {
 }
 
 pub(super) struct Session {
-    pub outbound: mpsc::SyncSender<ClipboardPayload>,
+    outbound: mpsc::SyncSender<(ClipboardPayload, crate::update_activity::Operation)>,
+    update_activity: crate::update_activity::Activity,
     pub state: State,
     active: Arc<AtomicBool>,
     accepting: Option<JoinHandle<()>>,
     incoming: Arc<Mutex<Option<TcpStream>>>,
+}
+
+impl Session {
+    pub(super) fn send(&self, payload: ClipboardPayload) -> bool {
+        self.update_activity
+            .begin()
+            .is_some_and(|activity| self.outbound.try_send((payload, activity)).is_ok())
+    }
 }
 
 impl Drop for Session {
@@ -201,6 +210,7 @@ pub(super) fn start(
     control: Arc<CaptureControl>,
     events: mpsc::SyncSender<CaptureEvent>,
     preferences: SharedPreferences,
+    update_activity: crate::update_activity::Activity,
 ) -> Result<Session> {
     let port = sync_port()?;
     let status = tailscale::read_status()?;
@@ -236,7 +246,7 @@ pub(super) fn start(
         }
         settings::serve(&settings_path, &settings_preferences, request)
     });
-    let (outbound, payloads) = mpsc::sync_channel::<ClipboardPayload>(4);
+    let (outbound, payloads) = mpsc::sync_channel(4);
     let receiving = active.clone();
     let sending = active.clone();
     let incoming = Arc::new(Mutex::new(None));
@@ -246,6 +256,7 @@ pub(super) fn start(
     let send_activity = activity.clone();
     let receive_peers = peers.clone();
     let receive_preferences = preferences.clone();
+    let receive_update_activity = update_activity.clone();
     let accepting = thread::Builder::new()
         .name("tailnet-receive".into())
         .spawn(move || {
@@ -265,6 +276,9 @@ pub(super) fn start(
                 {
                     continue;
                 }
+                let Some(operation) = receive_update_activity.begin().map(Arc::new) else {
+                    continue;
+                };
                 let epoch = control.running_epoch();
                 let limits = epoch.and_then(|_| {
                     let pref = receive_preferences.read().unwrap();
@@ -300,6 +314,7 @@ pub(super) fn start(
                         sequence,
                         sync_active: receiving.clone(),
                         node_id: peer.node_id.clone(),
+                        activity: operation.clone(),
                     };
                     events
                         .try_send(event)
@@ -317,6 +332,7 @@ pub(super) fn start(
         })?;
     let session = Session {
         outbound,
+        update_activity,
         state: State::Running(endpoint(local, port), activity),
         active,
         accepting: Some(accepting),
@@ -325,7 +341,7 @@ pub(super) fn start(
     thread::Builder::new().name("tailnet-send".into()).spawn(move || {
         let mut routes = online(&status);
         let mut checked_at = Instant::now();
-        for payload in payloads {
+        for (payload, _operation) in payloads {
             if !sending.load(Ordering::Acquire) {
                 break;
             }

@@ -60,12 +60,23 @@ pub fn watch<T>(
     source: &[u8; 32],
     event: impl Fn(Capture) -> T,
 ) -> Result<()> {
+    watch_with_ready(output, control, source, event, || {})
+}
+
+pub fn watch_with_ready<T>(
+    output: SyncSender<T>,
+    control: &CaptureControl,
+    source: &[u8; 32],
+    event: impl Fn(Capture) -> T,
+    ready: impl FnOnce(),
+) -> Result<()> {
     let _ole = reader::Ole::initialize()?;
     let formats = reader::Formats::register()?;
     // A pending notification already means that the entire clipboard is dirty.
     let (dirty, updates) = mpsc::sync_channel(1);
     let listener = listener::Listener::start(dirty)?;
     tracing::info!("watching for Windows clipboard text, HTML, images and files");
+    ready();
 
     while let Ok(mut notice) = updates.recv() {
         let end = Instant::now() + MAX_DEBOUNCE;

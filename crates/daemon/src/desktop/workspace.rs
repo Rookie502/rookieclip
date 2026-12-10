@@ -17,7 +17,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use super::platform::{self, WindowHandle, QUICK_SIZE, QUICK_WHEEL};
+use super::platform::{self, WindowHandle, QUICK_SIZE};
 use super::tray_menu::DarkMenu;
 use super::{focus::Target, Hotkey};
 
@@ -53,7 +53,6 @@ pub enum Event {
     Tray(LPARAM),
     Recreate,
     QuickSize,
-    QuickWheel(i16),
     Exit,
     AppearanceChanged,
 }
@@ -327,7 +326,6 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             TRAY_CALLBACK => Some(Event::Tray(lparam)),
             WM_HOTKEY if wparam.0 == HOTKEY_ID as usize => Some(Event::Hotkey),
             QUICK_SIZE => Some(Event::QuickSize),
-            QUICK_WHEEL => Some(Event::QuickWheel((wparam.0 >> 16) as i16)),
             WM_CLOSE => Some(Event::Exit),
             WM_SETTINGCHANGE | WM_THEMECHANGED => Some(Event::AppearanceChanged),
             _ if state.taskbar_created != 0 && msg == state.taskbar_created => {

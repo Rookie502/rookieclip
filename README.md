@@ -21,7 +21,7 @@ RookieClip 是 Windows 和 macOS 上的跨设备剪贴板工具。在一台电�
 | Clipboard | 剪贴板格式 | 纯文本、图片和文件双向同步，HTML 保存在本机历史 |
 | File Transfer | 在 A 复制文件或文件夹，在 B 直接粘贴 | 文件剪贴板已接入 |
 | History | SQLite 持久化、FTS5 搜索、自动清理 | 文本、HTML 和图片已接入 |
-| Quick Panel | 全局热键唤出悬浮面板，方向键选择，回车粘贴 | Slint 面板与 Win32 系统集成 |
+| Quick Panel | 全局热键唤出悬浮面板，方向键选择，回车粘贴 | 共享 Slint 面板与 Win32、AppKit 系统集成 |
 | Transport | Tailscale、端到端加密、固定局域网 IP 兜底 | Tailscale 与加密已接入 |
 
 ## 仓库结构
@@ -30,14 +30,14 @@ RookieClip 是 Windows 和 macOS 上的跨设备剪贴板工具。在一台电�
 rookieclip/
 ├─ crates/
 │  ├─ core/       # 纯库：剪贴板、传输、存储、发现。不依赖任何 GUI
-│  └─ daemon/     # 剪贴板后台进程和 Windows Slint 桌面
+│  └─ daemon/     # 剪贴板后台进程和 Windows、macOS Slint 桌面
 ├─ docs/
 │  ├─ architecture.md
 │  └─ adr/        # 架构决策记录
 └─ .github/workflows/
 ```
 
-`crates/core` 独立于 GUI。Windows 宿主把现有业务状态绑定到 `crates/daemon/ui` 的 Slint 组件，并保留 Win32 托盘、快捷键、焦点、自动粘贴和 DPI 处理。
+`crates/core` 独立于 GUI。Windows 和 macOS 宿主把业务状态绑定到 `crates/daemon/ui` 的共享 Slint 组件。Win32 和 AppKit 分别处理平台的状态栏、快捷键、焦点、自动粘贴和窗口定位。
 
 ## 运行 Windows x64 便携版
 
@@ -126,9 +126,11 @@ cargo run -p rookieclip-daemon -- --ui
 
 历史中的本机记录会显示能识别的来源应用和图标。新版收到的记录显示发送设备的名称或备注。旧版本未记录设备身份的条目会显示「设备未记录」。应用和备注信息保存在本机。
 
-默认全局快捷键是 `Alt+V`，被占用时自动尝试 `Alt+Shift+V`。面板有焦点时按快捷键会收起面板，焦点在别处时按键会唤出面板并使其获得焦点。实际快捷键显示在历史窗口底部，也可在启动前用 `ROOKIECLIP_HOTKEY` 指定。面板在鼠标所在屏幕的右下角打开，每格滚轮滚动一条历史，细小的滚动量会累积。输入搜索词后用方向键或 Page Up／Page Down 选择，`Enter` 恢复原窗口焦点并粘贴，`Ctrl+Enter` 只复制，`Esc` 关闭。Windows 拒绝恢复焦点或注入键盘时，面板会提示手动粘贴。
+默认全局快捷键是 `Alt+V`，被占用时自动尝试 `Alt+Shift+V`。面板有焦点时按快捷键会收起面板，焦点在别处时按键会唤出面板并使其获得焦点。实际快捷键显示在历史窗口底部，也可在启动前用 `ROOKIECLIP_HOTKEY` 指定。面板在鼠标所在屏幕的右下角打开，支持滚轮和触控板连续滚动。输入搜索词后用方向键或 Page Up／Page Down 选择，`Enter` 恢复原窗口焦点并粘贴，`Ctrl+Enter` 只复制，`Esc` 关闭。Windows 拒绝恢复焦点或注入键盘时，面板会提示手动粘贴。
 
 Windows 和 macOS 均可在「常规」开启「可见时按快捷键收起」。开启后，面板只要可见，再按快捷键就会收起。此选项默认关闭。
+
+快捷面板从隐藏状态打开时会短暂淡入，按钮、开关和历史条目的选中反馈带有过渡。关闭 Windows 的「动画效果」或打开 macOS 的「减少动态效果」后，界面会立即切换到目标状态。
 
 在「常规 → 状态栏图标单击动作」可选择打开快捷面板、打开主窗口、切换隐身模式或只复制最新一条。「只复制最新一条」在后台将最近的历史条目写入剪贴板。菜单栏或托盘图标的右键菜单也提供隐身开关。隐身时图标变更，悬停提示会显示「隐身模式」。
 

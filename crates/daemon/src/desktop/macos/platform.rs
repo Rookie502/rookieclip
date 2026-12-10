@@ -39,6 +39,10 @@ pub(in crate::desktop) fn effective_dark() -> bool {
     unsafe { native::rc_desktop_effective_dark() }
 }
 
+pub(in crate::desktop) fn reduce_motion() -> bool {
+    unsafe { native::rc_desktop_reduce_motion() }
+}
+
 pub(in crate::desktop) fn handle(window: &slint::Window) -> io::Result<WindowHandle> {
     let handle = window.window_handle();
     match handle.window_handle().map_err(io::Error::other)?.as_raw() {

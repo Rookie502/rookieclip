@@ -2,6 +2,7 @@ export global Theme {
     in property <bool> dark;
     in property <bool> macos;
     in property <bool> native-quick-toolbar;
+    in property <bool> reduce-motion;
     in property <color> accent: #16736e;
     in property <float> scale: 1;
     out property <color> canvas: macos ? (dark ? #1c1c1e : #f5f5f7) : (dark ? #151a20 : #f6f8fa);
@@ -23,6 +24,8 @@ export global Theme {
     out property <length> body: 13px * scale;
     out property <length> title: 20px * scale;
     out property <length> control: 34px * scale;
+    out property <duration> feedback-duration: reduce-motion ? 0ms : 125ms;
+    out property <duration> entrance-duration: reduce-motion ? 0ms : 160ms;
 }
 
 export component ActionButton inherits Rectangle {
@@ -52,6 +55,7 @@ export component ActionButton inherits Rectangle {
         primary ? (mouse.pressed ? Theme.accent.darker(0.18) : mouse.has-hover ? Theme.accent.brighter(0.09) : Theme.accent) :
         mouse.pressed ? Theme.line : selected && !toggle ? Theme.selected :
         mouse.has-hover ? Theme.hover : quiet ? transparent : Theme.surface;
+    animate background, border-color { duration: Theme.feedback-duration; easing: ease-out; }
     if leading && selected && !Theme.macos : Rectangle {
         x: Theme.unit;
         width: 2px;
@@ -62,6 +66,7 @@ export component ActionButton inherits Rectangle {
     caption := Text {
         text: root.label;
         color: !root.enabled ? Theme.muted : root.primary ? white : root.selected ? Theme.active : Theme.ink;
+        animate color { duration: Theme.feedback-duration; easing: ease-out; }
         font-size: Theme.body;
         font-weight: root.primary || root.selected ? 600 : 400;
         x: root.leading ? 3 * Theme.unit : Theme.unit;
@@ -78,12 +83,14 @@ export component ActionButton inherits Rectangle {
         border-width: root.selected && root.enabled ? 0 : 1px;
         border-color: Theme.muted;
         background: root.selected && root.enabled ? Theme.active : Theme.rail;
+        animate background { duration: Theme.feedback-duration; easing: ease-out; }
         Rectangle {
             x: root.selected ? parent.width - self.width - Theme.unit / 2 : Theme.unit / 2;
             width: 3 * Theme.unit;
             height: self.width;
             border-radius: self.height / 2;
             background: root.selected && root.enabled ? (Theme.dark ? Theme.canvas : white) : Theme.muted;
+            animate x, background { duration: Theme.feedback-duration; easing: ease-out; }
         }
     }
     focus := FocusScope {

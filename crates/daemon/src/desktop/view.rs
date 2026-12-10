@@ -3,6 +3,7 @@
 #[cfg(target_os = "macos")]
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -111,6 +112,10 @@ impl View {
     }
 
     pub fn show(&self, active: bool) {
+        match &self.surface {
+            Surface::Quick(window) if !self.visible() => window.invoke_play_entrance(),
+            _ => (),
+        }
         if let Err(error) = self.window().show() {
             tracing::warn!(%error, "could not show RookieClip window");
             return;
@@ -199,6 +204,10 @@ impl View {
         self.theme().set_dark(dark);
     }
 
+    pub fn set_reduce_motion(&self, reduce_motion: bool) {
+        self.theme().set_reduce_motion(reduce_motion);
+    }
+
     #[cfg(target_os = "macos")]
     pub fn set_native_quick_toolbar(&self, enabled: bool) {
         self.theme().set_native_quick_toolbar(enabled);
@@ -215,6 +224,11 @@ impl View {
     }
 
     pub fn set_rows(&self, entries: &[HistoryEntry], selected: usize, top: usize) {
+        let within_row = if self.at_top() {
+            0.0
+        } else {
+            self.ui().get_offset().abs() - self.top() as f32 * self.row_height()
+        };
         let rows = entries.iter().map(make_row).collect();
         *self.rows.items.borrow_mut() = rows;
         self.rows.notify.reset();
@@ -223,12 +237,21 @@ impl View {
         } else {
             selected as i32
         });
-        self.set_offset(top);
+        self.set_scroll_offset(top as f32 * self.row_height() + within_row);
     }
 
-    pub fn redraw_rows(&self) {
+    pub fn redraw_rows(&self, changed_visuals: Option<&HashSet<Key>>) {
         for row in self.visible_rows(self.rows.row_count()) {
-            self.rows.notify.row_changed(row);
+            if changed_visuals.is_none_or(|changed| {
+                let rows = self.rows.items.borrow();
+                let item = &rows[row];
+                item.app
+                    .iter()
+                    .chain(&item.image)
+                    .any(|key| changed.contains(key))
+            }) {
+                self.rows.notify.row_changed(row);
+            }
         }
     }
 
@@ -279,19 +302,21 @@ impl View {
     }
 
     pub fn top(&self) -> usize {
-        (self.ui().get_offset().abs() / self.row_height()).floor() as usize
+        ((-self.ui().get_offset()).max(0.0) / self.row_height()).floor() as usize
+    }
+
+    pub fn at_top(&self) -> bool {
+        self.ui().get_offset() >= -0.5
     }
 
     fn set_offset(&self, row: usize) {
-        let maximum =
-            (self.rows.row_count() as f32 * self.row_height() - self.list_height()).max(0.0);
-        self.ui()
-            .set_offset(-(row as f32 * self.row_height()).min(maximum));
+        self.set_scroll_offset(row as f32 * self.row_height());
     }
 
-    #[cfg(windows)]
-    pub fn scroll_rows(&self, rows: isize, count: usize) {
-        self.set_offset(self.top().saturating_add_signed(rows).min(count));
+    fn set_scroll_offset(&self, offset: f32) {
+        let maximum =
+            (self.rows.row_count() as f32 * self.row_height() - self.list_height()).max(0.0);
+        self.ui().set_offset(-offset.clamp(0.0, maximum));
     }
 
     pub fn latest(&self) {

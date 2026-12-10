@@ -50,12 +50,14 @@ component ClipItem inherits Rectangle {
     accessible-label: item.title;
     accessible-action-default => { root.clicked(); }
     if !active : Rule { y: parent.height - self.height; x: 2 * Theme.unit; width: parent.width - 4 * Theme.unit; }
-    if active : Rectangle {
+    Rectangle {
         x: Theme.unit / 2;
         width: 2px;
         height: parent.height - 4 * Theme.unit;
         border-radius: 1px;
         background: Theme.active;
+        opacity: root.active ? 1 : 0;
+        animate opacity { duration: Theme.feedback-duration; easing: ease-out; }
     }
     HorizontalLayout {
         padding: 2 * Theme.unit;

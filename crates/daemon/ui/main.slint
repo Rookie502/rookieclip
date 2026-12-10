@@ -126,6 +126,7 @@ export component QuickWindow inherits Window {
     no-frame: !Theme.macos;
     always-on-top: true;
     public function focus-search() { panel.focus-search(); }
+    public function play-entrance() { panel.play-entrance(); }
     private property <bool> dark: Theme.dark;
     changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
     init => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }

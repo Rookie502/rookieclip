@@ -3,7 +3,22 @@ import { HistoryBody } from "history.slint";
 
 export component QuickPanel inherits Rectangle {
     background: Theme.canvas;
+    private property <bool> entering;
     public function focus-search() { body.search-focus(); }
+    public function play-entrance() {
+        if (!Theme.reduce-motion) {
+            root.entering = true;
+            reveal.start();
+        }
+    }
+    reveal := Timer {
+        interval: 16ms;
+        running: false;
+        triggered => {
+            self.stop();
+            root.entering = false;
+        }
+    }
     out property <length> history-list-height: body.actual-list-height;
     body := HistoryBody {
         x: 0;
@@ -11,7 +26,14 @@ export component QuickPanel inherits Rectangle {
         compact: true;
         width: parent.width;
         height: parent.height;
+        opacity: 0.72;
     }
+    states [
+        revealed when !root.entering || Theme.reduce-motion : {
+            body.opacity: 1;
+            in { animate body.opacity { duration: Theme.entrance-duration; easing: ease-out; } }
+        }
+    ]
     if !Theme.macos : Rectangle {
         x: 0;
         y: 0;

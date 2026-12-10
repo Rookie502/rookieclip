@@ -246,6 +246,12 @@ def measure_search(executable, database, env, count):
 
 
 def sample_gpu(process, quick, scroll):
+    if scroll:
+        client = win.RECT()
+        if not get_client(quick, ctypes.byref(client)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        point = (client.bottom // 2) << 16 | (client.right // 2)
+        send(quick, 0x0200, 0, point)
     command = """
     $samples = Get-Counter '\\GPU Engine(*)\\Utilization Percentage' -SampleInterval 1 -MaxSamples 3
     $pattern = "*pid_$($env:ROOKIECLIP_BENCH_PID)_*"

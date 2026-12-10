@@ -16,8 +16,6 @@ mod settings;
 #[cfg(windows)]
 mod tray_menu;
 mod view;
-#[cfg(windows)]
-mod wheel;
 #[cfg_attr(target_os = "macos", path = "desktop/macos/workspace.rs")]
 mod workspace;
 
@@ -80,8 +78,10 @@ pub(super) fn run(
     ];
     panes[HISTORY].view.ui().set_pinned(initial.always_on_top);
     let dark = platform::apply_appearance(initial.appearance);
+    let reduce_motion = platform::reduce_motion();
     for pane in &panes {
         pane.view.appearance(&initial, dark);
+        pane.view.set_reduce_motion(reduce_motion);
     }
     let mut hotkey_ready = shell.register_hotkey(parsed);
     if !hotkey_ready && override_hotkey.is_none() && parsed == parse_hotkey("Alt+V")? {
@@ -177,8 +177,6 @@ pub(super) fn run(
         preferences,
         instance_guard,
         last_instance_check: Instant::now(),
-        #[cfg(windows)]
-        quick_wheel: wheel::QuickWheel::default(),
         #[cfg(windows)]
         quick_frame: platform::WindowHandle::default(),
         #[cfg(target_os = "macos")]
@@ -554,8 +552,9 @@ impl Pane {
             .and_then(|index| self.rows.get(index))
             .map(|entry| entry.id);
         let previous_top = self.view.top();
+        let at_top = self.view.at_top();
         let position = |id| rows.iter().position(|entry| entry.id == id);
-        let top = if previous_top == 0 {
+        let top = if at_top {
             0
         } else {
             self.rows
@@ -563,7 +562,7 @@ impl Pane {
                 .and_then(|entry| position(entry.id))
                 .unwrap_or_else(|| previous_top.min(rows.len().saturating_sub(1)))
         };
-        let follow = previous_top == 0
+        let follow = at_top
             && self.rows.first().map(|row| (row.id, row.created_at))
                 != rows.first().map(|row| (row.id, row.created_at));
         let next = if follow {
@@ -614,8 +613,6 @@ struct Desktop {
     instance_guard: Instance,
     last_instance_check: Instant,
     #[cfg(windows)]
-    quick_wheel: wheel::QuickWheel,
-    #[cfg(windows)]
     quick_frame: platform::WindowHandle,
     #[cfg(target_os = "macos")]
     quick_needs_position: bool,
@@ -659,12 +656,6 @@ impl Desktop {
                 }
             }
             #[cfg(windows)]
-            workspace::Event::QuickWheel(delta) => {
-                let pane = &self.panes[QUICK];
-                let rows = self.quick_wheel.scroll_rows(delta);
-                pane.view.scroll_rows(rows, pane.rows.len());
-            }
-            #[cfg(windows)]
             workspace::Event::Tray(value) => match self.shell.tray_event(value) {
                 Some(workspace::TrayEvent::Open) => self.tray_click(),
                 Some(workspace::TrayEvent::Menu) => {
@@ -690,6 +681,10 @@ impl Desktop {
             workspace::Event::AppearanceChanged => {
                 #[cfg(windows)]
                 self.shell.refresh_tray_appearance();
+                let reduce_motion = platform::reduce_motion();
+                for pane in &self.panes {
+                    pane.view.set_reduce_motion(reduce_motion);
+                }
                 if self.applied.appearance == rookieclip_core::config::Appearance::System {
                     let dark = platform::effective_dark();
                     for pane in &self.panes {
@@ -841,8 +836,6 @@ impl Desktop {
         }
         let clipboard_sequence = (open == QuickOpen::CopyLatest).then(clipboard::sequence);
         self.target = self.paste_target(current);
-        #[cfg(windows)]
-        self.quick_wheel.reset();
         let pane = &mut self.panes[QUICK];
         pane.generation = pane.generation.wrapping_add(1);
         pane.pending_search = None;
@@ -904,10 +897,6 @@ impl Desktop {
     fn command(&mut self, index: usize, name: &str) {
         match name {
             "latest" => {
-                #[cfg(windows)]
-                if index == QUICK {
-                    self.quick_wheel.reset();
-                }
                 self.panes[index].view.latest();
             }
             "close" => self.dismiss(),
@@ -981,10 +970,6 @@ impl Desktop {
     }
 
     fn category(&mut self, index: usize, filter: usize) {
-        #[cfg(windows)]
-        if index == QUICK {
-            self.quick_wheel.reset();
-        }
         let pane = &mut self.panes[index];
         pane.filter = filter;
         pane.view.filter(filter);
@@ -1005,10 +990,6 @@ impl Desktop {
         let keyword = keyword.trim().to_owned();
         if pane.keyword == keyword {
             return;
-        }
-        #[cfg(windows)]
-        if index == QUICK {
-            self.quick_wheel.reset();
         }
         pane.keyword = keyword;
         pane.view.latest();
@@ -1255,17 +1236,21 @@ impl Desktop {
     }
 
     fn update_visuals(&mut self, now: Instant) {
-        let mut changed = false;
+        let mut changed = HashSet::new();
         while let Ok((key, visual)) = self.image_events.try_recv() {
             self.images_pending.remove(&key);
+            changed.insert(key.clone());
             self.visuals.borrow_mut().insert(key, visual);
-            changed = true;
         }
-        if changed || self.last_repaint.elapsed() >= Duration::from_secs(30) {
+        if now.duration_since(self.last_repaint) >= Duration::from_secs(30) {
             for pane in &self.panes {
-                pane.view.redraw_rows();
+                pane.view.redraw_rows(None);
             }
             self.last_repaint = now;
+        } else if !changed.is_empty() {
+            for pane in &self.panes {
+                pane.view.redraw_rows(Some(&changed));
+            }
         }
         let cache = self.visuals.borrow();
         for pane in &self.panes {

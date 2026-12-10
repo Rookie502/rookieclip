@@ -9,6 +9,7 @@ unsafe extern "C" {
     pub(super) fn rc_desktop_prepare();
     pub(super) fn rc_desktop_set_appearance(mode: u32);
     pub(super) fn rc_desktop_effective_dark() -> bool;
+    pub(super) fn rc_desktop_reduce_motion() -> bool;
     pub(super) fn rc_desktop_confirm(
         view: *mut c_void,
         title: *const c_char,

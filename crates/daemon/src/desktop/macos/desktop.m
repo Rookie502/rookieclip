@@ -66,6 +66,10 @@ static char appearance_context;
     [self emit:RcExit];
 }
 
+- (void)displayOptionsChanged:(NSNotification *)notice {
+    [self emit:RcAppearanceChanged];
+}
+
 - (void)reopen:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply {
     [self emit:RcReopen];
 }
@@ -130,6 +134,10 @@ bool rc_desktop_effective_dark(void) {
                  @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]]
                 isEqualToString:NSAppearanceNameDarkAqua];
     }
+}
+
+bool rc_desktop_reduce_motion(void) {
+    return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
 }
 
 bool rc_desktop_confirm(void *opaque, const char *title, const char *detail,
@@ -221,6 +229,9 @@ void *rc_desktop_create(DesktopEvent event, void *context) {
     }
     [NSNotificationCenter.defaultCenter addObserver:shell selector:@selector(terminating:)
         name:NSApplicationWillTerminateNotification object:NSApp];
+    NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+    [workspace.notificationCenter addObserver:shell selector:@selector(displayOptionsChanged:)
+        name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:workspace];
     [NSApp addObserver:shell forKeyPath:@"effectiveAppearance" options:0 context:&appearance_context];
     [NSAppleEventManager.sharedAppleEventManager setEventHandler:shell
         andSelector:@selector(reopen:reply:)
@@ -247,6 +258,7 @@ void rc_desktop_destroy(void *opaque) {
         removeEventHandlerForEventClass:kCoreEventClass andEventID:kAEReopenApplication];
     [NSApp removeObserver:shell forKeyPath:@"effectiveAppearance" context:&appearance_context];
     [NSNotificationCenter.defaultCenter removeObserver:shell];
+    [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:shell];
     if (shell.item) {
         [NSStatusBar.systemStatusBar removeStatusItem:shell.item];
     }

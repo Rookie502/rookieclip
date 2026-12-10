@@ -3,7 +3,7 @@
 use rookieclip_core::config::{Appearance, Preferences};
 use std::io;
 use std::mem::size_of;
-use windows::core::{w, PCWSTR};
+use windows::core::{w, BOOL, PCWSTR};
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
@@ -28,7 +28,6 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub(super) const QUICK_SIZE: u32 = WM_APP + 31;
-pub(super) const QUICK_WHEEL: u32 = WM_APP + 32;
 
 pub(super) type WindowHandle = HWND;
 pub(super) const PLATFORM_NAME: &str = "Windows";
@@ -61,6 +60,19 @@ pub(super) fn apply_appearance(appearance: Appearance) -> bool {
 
 pub(super) fn effective_dark() -> bool {
     windows_uses_dark_theme(w!("AppsUseLightTheme"))
+}
+
+pub(super) fn reduce_motion() -> bool {
+    let mut enabled = BOOL(0);
+    let _ = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&raw mut enabled).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS::default(),
+        )
+    };
+    !enabled.as_bool()
 }
 
 pub(super) fn tray_dark() -> bool {
@@ -249,15 +261,6 @@ unsafe extern "system" fn quick_proc(
                 WPARAM(0),
                 LPARAM(0),
             );
-        }
-        WM_MOUSEWHEEL => {
-            let _ = PostMessageW(
-                Some(HWND(receiver as *mut _)),
-                QUICK_WHEEL,
-                wparam,
-                LPARAM(0),
-            );
-            return LRESULT(0);
         }
         WM_NCDESTROY => {
             let _ = RemoveWindowSubclass(hwnd, Some(quick_proc), id);

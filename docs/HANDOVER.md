@@ -1,7 +1,7 @@
 # RookieClip 交接文档
 
 > 面向：接手本项目的下一个 AI 助手（或人类开发者）
-> 版本：2026-12-04
+> 版本：2026-12-10
 > 作者：上一任 AI 助手（DSH）
 > 仓库：https://github.com/Rookie502/rookieclip
 
@@ -13,16 +13,24 @@
 
 ---
 
-## 0. 如果你只有 5 分钟
+## 0. 当前交接
 
 | 问题 | 答案 |
 |---|---|
-| 这是什么 | 一个 Windows 优先、走 Tailscale 私网、开机自启的剪贴板同步工具（文本/图片/文件） |
-| 谁在用 | 一个人，多台 Windows 设备，都有 Tailscale |
-| 做到哪了 | **M0 完成**：架构文档 + 4 篇 ADR + 可编译的 Rust workspace + CI 全绿。**业务功能一行没写** |
-| 下一步 | M1：剪贴板监听 + 读取 + 去重 + SQLite 落库（不需要 UI，不需要网络） |
-| 最大的坑 | 开发环境没有本地 Rust，唯一验证通道是 GitHub Actions；而且 AI 推不了代码，push 必须由人类执行 |
+| 这是什么 | Windows 和 macOS 上的本机剪贴板历史与 Tailscale 私网同步工具，支持文本、图片和文件 |
+| 桌面入口 | 正式界面共用 `crates/daemon/ui`。快捷面板默认是 Windows `Alt+V`、Mac `Option+V`。原生平台代码位于 `crates/daemon/src/desktop` |
+| 版本进度 | [beta.7](releases/v0.1.0-beta.7.md) 保留保存设置时的滚动位置。[beta.8](releases/v0.1.0-beta.8.md) 修复细滚轮跳整行，并加入跟随系统无障碍选项的动效 |
+| 发布入口 | 对待发布提交手动运行 GitHub Actions 的 CI，启用 `windows_installer`。下载同一次运行的产物，核对 ZIP、DMG 和 Windows 更新源的校验值，再作为 Pre-release 发布 |
+| 安装产物 | Windows x64 安装器、ZIP 和 `win-preview` 更新源。macOS Apple 芯片和 Intel 均提供拖拽安装的 DMG、ZIP 和 SHA-256 文件 |
 | 绝对不能做 | 逆向闭源二进制；复制 `_research/` 里那份非商业许可的代码；把同步逻辑做成 Windows 服务 |
+
+### 滚动与动效验收
+
+- Windows beta.7 正式程序在独立测试库收到四次 `-30` 细滚轮输入，第 4 次才移动。beta.8 源码的 Fluent 和 Cupertino 预览每次都移动。测试用数据为 100 条模拟历史。
+- 两套样式的 Slint 运行时测试均观察到淡入中间帧，淡入期间可输入，开启减少动态效果时立即完成。验证视频保存在本地 `target/ui-previews/motion-scroll/rookieclip-motion-scroll-verification.mp4`。
+- macOS 的原生触控板手势、系统减少动态效果开关和窗口观感仍需在实际设备上验证。Mac CI 的安装与启动冒烟测试检查 DMG 拖拽布局、应用签名完整性、菜单栏、热键注册和剪贴板采集。复测步骤见 [Slint 开发流程](slint-ui.md)。
+
+以下章节保留项目早期的设计背景和阶段快照。
 
 ---
 

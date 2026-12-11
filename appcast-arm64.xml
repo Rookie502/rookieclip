@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>RookieClip macOS Preview</title><link>https://github.com/Rookie502/rookieclip/releases</link><description>RookieClip macOS pre-releases</description><item><title>RookieClip 0.1.0-beta.9</title><sparkle:version>9</sparkle:version><sparkle:shortVersionString>0.1.0-beta.9</sparkle:shortVersionString><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/Rookie502/rookieclip/releases/download/v0.1.0-beta.9/rookieclip-v0.1.0-beta.9-macos-arm64.app.zip" sparkle:edSignature="7VWJ6ZMA4OFopTPHxLuVm92H57Is9SG2dnwkCEejf065an8GQFO2rxJH+OIXe7GBQ78z868mOm9uGSIEz3XUCw==" length="9397052" type="application/octet-stream"></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: 7lQZoVeTX70NzO9Rk7rkXP4iXDhJ6Rd+G490z7CXqPMHYCzneQreB896z7FKzgX4gY7OsbuDkGw7OVsRppccCQ==
+length: 1086
+-->

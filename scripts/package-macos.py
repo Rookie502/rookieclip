@@ -161,7 +161,8 @@ def create_paste_host(volume, architecture, name, identifier, socket_name, deskt
     binaries.mkdir(parents=True)
     binary = binaries / "rookieclip-paste-host"
     if executable is None:
-        run("xcrun", "clang", "-arch", architecture, "-fobjc-arc", "-O2",
+        run("xcrun", "clang", "-arch", architecture, "-mmacosx-version-min=13.0",
+            "-fobjc-arc", "-O2",
             "-framework", "AppKit", "-framework", "ApplicationServices", "-framework", "Carbon",
             "-framework", "Security", str(PASTE_HOST_SOURCE), "-o", str(binary))
     else:
@@ -182,6 +183,7 @@ def create_paste_host(volume, architecture, name, identifier, socket_name, deskt
             "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": "1.0",
             "CFBundleVersion": "1",
+            "LSMinimumSystemVersion": "13.0",
             "LSUIElement": True,
             "RookieClipPasteSocket": socket_name,
             "RookieClipDesktopApp": desktop.name,

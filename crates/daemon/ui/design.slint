@@ -30,6 +30,7 @@ export global Theme {
 
 export component ActionButton inherits Rectangle {
     in property <string> label;
+    in property <image> icon;
     in property <bool> selected;
     in property <bool> primary;
     in property <bool> enabled: true;
@@ -37,6 +38,9 @@ export component ActionButton inherits Rectangle {
     in property <bool> leading;
     in property <bool> toggle;
     in property <string> accessible-name: label;
+    private property <length> icon-size: icon.width > 0 ? 3.5 * Theme.unit : 0px;
+    private property <length> icon-gap: icon-size > 0px ? Theme.unit / 2 : 0px;
+    private property <color> foreground: !enabled ? Theme.muted : primary ? white : selected ? Theme.active : Theme.ink;
     callback activated();
     accessible-role: button;
     accessible-label: accessible-name;
@@ -63,13 +67,23 @@ export component ActionButton inherits Rectangle {
         border-radius: 1px;
         background: Theme.active;
     }
+    if icon.width > 0 : Image {
+        width: root.icon-size;
+        height: self.width;
+        y: caption.y - root.icon-gap - self.height;
+        source: root.icon;
+        colorize: root.foreground;
+        accessible-role: none;
+        animate colorize { duration: Theme.feedback-duration; easing: ease-out; }
+    }
     caption := Text {
         text: root.label;
-        color: !root.enabled ? Theme.muted : root.primary ? white : root.selected ? Theme.active : Theme.ink;
+        color: root.foreground;
         animate color { duration: Theme.feedback-duration; easing: ease-out; }
         font-size: Theme.body;
         font-weight: root.primary || root.selected ? 600 : 400;
         x: root.leading ? 3 * Theme.unit : Theme.unit;
+        y: (parent.height - self.height + root.icon-size + root.icon-gap) / 2;
         horizontal-alignment: root.leading ? TextHorizontalAlignment.left : TextHorizontalAlignment.center;
         vertical-alignment: center;
         overflow: elide;

@@ -211,10 +211,16 @@ jobs:
           test "$(readlink "$smoke/volume/Applications")" = /Applications
           test ! -e "$smoke/volume/RookieClip.pkg"
           app="$smoke/Applications/RookieClip.app"
+          host="$smoke/Applications/RookieClip Paste Host.app"
           mkdir "$smoke/Applications"
           ditto "$smoke/volume/RookieClip.app" "$app"
+          ditto "$smoke/volume/RookieClip Paste Host.app" "$host"
           hdiutil detach "$smoke/volume"
           plutil -lint "$app/Contents/Info.plist"
+          plutil -lint "$host/Contents/Info.plist"
+          codesign --verify --deep --strict "$host"
+          test "$(plutil -extract RookieClipPasteSocket raw "$app/Contents/Info.plist")" = \
+            "$(plutil -extract RookieClipPasteSocket raw "$host/Contents/Info.plist")"
           codesign --verify --deep --strict "$app"
           cmp <("$smoke/portable/rookieclip-daemon" --version) <("$app/Contents/MacOS/rookieclip-daemon" --version)
           "$app/Contents/MacOS/rookieclip-daemon" --version > "$smoke/expected"

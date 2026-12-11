@@ -726,6 +726,8 @@ struct Restore {
     next: Instant,
     until: Instant,
     retries: u8,
+    #[cfg(target_os = "macos")]
+    host_reply: Option<Receiver<bool>>,
 }
 
 struct Desktop {
@@ -1597,6 +1599,8 @@ impl Desktop {
                     next: now,
                     until: now + Duration::from_secs(1),
                     retries: 0,
+                    #[cfg(target_os = "macos")]
+                    host_reply: None,
                 });
             }
         } else if clipboard_sequence.is_some() && was_active {
@@ -1608,6 +1612,18 @@ impl Desktop {
         let Some(pending) = &mut self.restoring else {
             return;
         };
+        #[cfg(target_os = "macos")]
+        if let Some(reply) = &pending.host_reply {
+            let pasted = match reply.try_recv() {
+                Ok(pasted) => pasted,
+                Err(mpsc::TryRecvError::Empty) if now < pending.until => return,
+                Err(_) => false,
+            };
+            let leave_open = pending.leave_panel_open;
+            self.restoring = None;
+            self.finish_automatic_paste(pasted, leave_open);
+            return;
+        }
         let automatic_paste = pending.clipboard_sequence.is_some();
         if pending
             .clipboard_sequence
@@ -1620,16 +1636,23 @@ impl Desktop {
         } else if pending.target.ready() && (!automatic_paste || focus::keys_released()) {
             let target = pending.target;
             let leave_open = pending.leave_panel_open;
-            self.restoring = None;
-            if automatic_paste {
-                if focus::paste(target) {
-                    tracing::info!("restored original focus and submitted paste");
-                    if leave_open {
-                        self.panes[QUICK].view.status("已粘贴到原窗口");
-                    }
+            #[cfg(target_os = "macos")]
+            if let Some(sequence) = pending
+                .clipboard_sequence
+                .filter(|_| focus::uses_paste_host())
+            {
+                if let Some(reply) = focus::submit_paste(target, sequence) {
+                    pending.host_reply = Some(reply);
+                    pending.until = now + Duration::from_millis(650);
                 } else {
+                    self.restoring = None;
                     self.manual_paste();
                 }
+                return;
+            }
+            self.restoring = None;
+            if automatic_paste {
+                self.finish_automatic_paste(focus::paste(target), leave_open);
             }
         } else if now >= pending.until
             || (!pending.target.ready() && pending.retries >= 3 && now >= pending.next)
@@ -1653,6 +1676,17 @@ impl Desktop {
             pending.target.restore();
             pending.retries += 1;
             pending.next = now + RESTORE_INTERVAL;
+        }
+    }
+
+    fn finish_automatic_paste(&self, pasted: bool, leave_open: bool) {
+        if pasted {
+            tracing::info!("restored original focus and submitted paste");
+            if leave_open {
+                self.panes[QUICK].view.status("已粘贴到原窗口");
+            }
+        } else {
+            self.manual_paste();
         }
     }
 

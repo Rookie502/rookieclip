@@ -5,6 +5,13 @@ use std::ffi::{c_char, c_void};
 pub(super) type EventCallback = extern "C" fn(*mut c_void, u32);
 pub(super) type ConfirmationResult = extern "C" fn(*mut c_void, bool);
 
+// Attach the native archive to the executable that calls it. The Windows-only
+// library target does not participate in the Mac desktop link.
+#[link(name = "rookieclip_macos_desktop", kind = "static")]
+#[link(name = "AppKit", kind = "framework")]
+#[link(name = "ApplicationServices", kind = "framework")]
+#[link(name = "Carbon", kind = "framework")]
+#[link(name = "ServiceManagement", kind = "framework")]
 unsafe extern "C" {
     pub(super) fn rc_desktop_prepare();
     pub(super) fn rc_desktop_set_appearance(mode: u32);
@@ -47,6 +54,9 @@ unsafe extern "C" {
     pub(super) fn rc_desktop_restore(pid: i32, window: usize);
     pub(super) fn rc_desktop_keys_released() -> bool;
     pub(super) fn rc_desktop_paste(pid: i32) -> bool;
+    pub(super) fn rc_desktop_hosts_paste() -> bool;
+    pub(super) fn rc_desktop_paste_socket(path: *mut c_char, capacity: usize) -> bool;
+    pub(super) fn rc_desktop_start_paste_host();
 
     pub(super) fn rc_desktop_startup_supported() -> bool;
     pub(super) fn rc_desktop_startup_needs_approval() -> bool;

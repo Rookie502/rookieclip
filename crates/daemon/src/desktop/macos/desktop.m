@@ -4,8 +4,10 @@
 #import <ServiceManagement/ServiceManagement.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "paste_ipc.h"
 
 typedef void (*DesktopEvent)(void *, uint32_t);
 typedef void (*ConfirmationResult)(void *, bool);
@@ -237,6 +239,35 @@ void *rc_desktop_create(DesktopEvent event, void *context) {
         andSelector:@selector(reopen:reply:)
         forEventClass:kCoreEventClass andEventID:kAEReopenApplication];
     return (__bridge_retained void *)shell;
+}
+
+bool rc_desktop_hosts_paste(void) {
+    return [NSBundle.mainBundle objectForInfoDictionaryKey:@"RookieClipPasteHost"] != nil;
+}
+
+bool rc_desktop_paste_socket(char *path, size_t capacity) {
+    @autoreleasepool {
+        const char *value = rc_paste_socket_path(NSBundle.mainBundle).fileSystemRepresentation;
+        return value && strlcpy(path, value, capacity) < capacity;
+    }
+}
+
+void rc_desktop_start_paste_host(void) {
+    const char *isolated = getenv("ROOKIECLIP_DB_PATH");
+    if (isolated && *isolated) return;
+    NSBundle *client = NSBundle.mainBundle;
+    NSURL *url = rc_sibling_app(client, @"RookieClipPasteHost");
+    NSBundle *host = url ? [NSBundle bundleWithURL:url] : nil;
+    NSString *identifier = host.bundleIdentifier;
+    if (!identifier || [NSRunningApplication runningApplicationsWithBundleIdentifier:identifier].count) return;
+    NSWorkspaceOpenConfiguration *options = [NSWorkspaceOpenConfiguration configuration];
+    options.activates = NO;
+    options.arguments = @[@"--paste-only"];
+    [NSWorkspace.sharedWorkspace openApplicationAtURL:url configuration:options
+        completionHandler:^(NSRunningApplication *app, NSError *error) {
+            (void)app;
+            if (error) NSLog(@"RookieClip paste host: %@", error);
+        }];
 }
 
 void rc_desktop_clear_hotkey(void *opaque) {

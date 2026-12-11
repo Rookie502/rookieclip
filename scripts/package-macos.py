@@ -25,7 +25,10 @@ MAC_TARGETS = {
 LICENSE_NAME = re.compile(r"^(LICENSES?|LICENCE|COPYING|NOTICE)(?:[-_.].*)?$", re.I)
 APP_NAME = "RookieClip"
 DEFAULT_BUNDLE_ID = "io.github.rookie502.rookieclip"
+PASTE_HOST_NAME = "RookieClip Paste Host"
+PASTE_SOCKET = "rookieclip-paste-v1"
 BRAND_RESOURCES = REPO / "crates" / "daemon" / "resources"
+PASTE_HOST_SOURCE = REPO / "crates/daemon/src/desktop/macos/paste_host.m"
 
 
 def run(*command):
@@ -150,6 +153,52 @@ def create_app(volume, executable, version, identifier, documents, notices_text,
     return app
 
 
+def create_paste_host(volume, architecture, name, identifier, socket_name, desktop, desktop_id,
+                      *, executable=None):
+    app = volume / f"{name}.app"
+    contents = app / "Contents"
+    binaries = contents / "MacOS"
+    binaries.mkdir(parents=True)
+    binary = binaries / "rookieclip-paste-host"
+    if executable is None:
+        run("xcrun", "clang", "-arch", architecture, "-fobjc-arc", "-O2",
+            "-framework", "AppKit", "-framework", "ApplicationServices", "-framework", "Carbon",
+            "-framework", "Security", str(PASTE_HOST_SOURCE), "-o", str(binary))
+    else:
+        shutil.copy2(executable, binary)
+    resources = contents / "Resources"
+    resources.mkdir()
+    shutil.copy2(REPO / "LICENSE", resources / "LICENSE")
+    icon = desktop / "Contents/Resources" / f"{APP_NAME}.icns"
+    shutil.copy2(icon, resources / icon.name)
+    with (contents / "Info.plist").open("wb") as stream:
+        plistlib.dump({
+            "CFBundleName": name,
+            "CFBundleDisplayName": name,
+            "CFBundleExecutable": binary.name,
+            "CFBundleIdentifier": identifier,
+            "CFBundleIconFile": icon.name,
+            "CFBundleInfoDictionaryVersion": "6.0",
+            "CFBundlePackageType": "APPL",
+            "CFBundleShortVersionString": "1.0",
+            "CFBundleVersion": "1",
+            "LSUIElement": True,
+            "RookieClipPasteSocket": socket_name,
+            "RookieClipDesktopApp": desktop.name,
+            "RookieClipDesktopBundleID": desktop_id,
+        }, stream)
+    run("codesign", "--force", "--sign", "-", str(app))
+    run("codesign", "--verify", "--deep", "--strict", str(app))
+    return app
+
+
+def paste_client_settings(host_name, socket_name):
+    return {
+        "RookieClipPasteHost": f"{host_name}.app",
+        "RookieClipPasteSocket": socket_name,
+    }
+
+
 def sparkle_settings(args, parser):
     values = (args.sparkle_framework, args.update_feed_url, args.update_public_key, args.build_number)
     if all(value is None for value in values):
@@ -236,8 +285,17 @@ def main():
         if args.installer:
             volume = staging / "volume"
             volume.mkdir()
+            # A Sparkle update archive contains only the replaceable desktop app.
+            # The paste host is installed from the initial disk image.
+            socket_name = PASTE_SOCKET
+            if args.bundle_id != DEFAULT_BUNDLE_ID:
+                bundle_hash = hashlib.sha256(args.bundle_id.encode()).hexdigest()[:12]
+                socket_name = f"rc-paste-{bundle_hash}"
+            host_settings = paste_client_settings(PASTE_HOST_NAME, socket_name)
             app = create_app(volume, executable, version, args.bundle_id, documents, notices_text,
-                             sparkle)
+                             sparkle, plist_overrides=host_settings)
+            create_paste_host(volume, architecture, PASTE_HOST_NAME, f"{args.bundle_id}.paste-host",
+                              socket_name, app, args.bundle_id)
             disk_image = staging / f"{name}.dmg"
             run("hdiutil", "create", "-srcfolder", str(volume), "-volname", APP_NAME,
                 "-format", "UDZO", str(disk_image))

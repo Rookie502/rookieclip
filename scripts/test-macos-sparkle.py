@@ -14,6 +14,7 @@ import platform
 import plistlib
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -27,8 +28,13 @@ SPARKLE_VERSION = "2.10.1"
 SPARKLE_URL = ("https://github.com/sparkle-project/Sparkle/releases/download/"
                f"{SPARKLE_VERSION}/Sparkle-{SPARKLE_VERSION}.tar.xz")
 SPARKLE_SHA256 = "1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27"
-APP_NAME = "RookieClip Sparkle Trial"
-BUNDLE_ID = "io.github.rookie502.rookieclip.sparkle-trial"
+APP_NAME = "RookieClip Hosted Trial"
+BUNDLE_ID = "io.github.rookie502.rookieclip.hosted-trial"
+HOST_NAME = "RookieClip Paste Host Trial"
+HOST_ID = "io.github.rookie502.rookieclip.paste-host-trial"
+HOST_SOCKET = "rc-hosted-trial-v1"
+HOST_BINARY = "rookieclip-paste-host"
+HOST_ARCHIVE = "RookieClip-Paste-Host-Trial.app.zip"
 DATA_DIR = f"Library/Application Support/{APP_NAME}"
 BUILDS = (1, 2, 3)
 NAMESPACE = "http://www.andymatuschak.org/xml-namespaces/sparkle"
@@ -113,15 +119,70 @@ def appcast(path, port, item=None):
     XML.ElementTree(rss).write(path, encoding="utf-8", xml_declaration=True)
 
 
+def bundle_digest(app):
+    digest = hashlib.sha256()
+    for path in sorted(app.rglob("*")):
+        if path.is_file():
+            digest.update(str(path.relative_to(app)).encode())
+            digest.update(b"\0")
+            with path.open("rb") as stream:
+                digest.update(hashlib.file_digest(stream, "sha256").digest())
+    return digest.hexdigest()
+
+
+def file_digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def trial_executables(work, target, architecture):
+    prebuilt = REPO / "prebuilt" / architecture
+    if prebuilt.is_dir():
+        expected = json.loads((prebuilt / "sha256.json").read_text(encoding="utf-8"))
+        names = [HOST_BINARY, "notices.txt", *(f"rookieclip-daemon-{i}" for i in BUILDS)]
+        for name in names:
+            if file_digest(prebuilt / name) != expected[name]:
+                raise RuntimeError(f"Prebuilt trial checksum mismatch: {name}")
+        notices = (prebuilt / "notices.txt").read_text(encoding="utf-8")
+        print(f"使用已校验的 {architecture} 测试二进制。", flush=True)
+        for i in BUILDS:
+            yield i, prebuilt / f"rookieclip-daemon-{i}", notices, prebuilt / HOST_BINARY
+        return
+
+    run("cargo", "--version")
+    source = work / "source"
+    source.mkdir()
+    shutil.copytree(REPO / "crates", source / "crates")
+    for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml"):
+        shutil.copy2(REPO / name, source / name)
+    with (source / "Cargo.toml").open("rb") as stream:
+        previous = tomllib.load(stream)["workspace"]["package"]["version"]
+    replace_once(source / "crates/daemon/src/main.rs", '"Library/Application Support/RookieClip"',
+                 json.dumps(DATA_DIR))
+    environment = dict(os.environ, CARGO_TARGET_DIR=str(work / "cargo-target"))
+    for number in BUILDS:
+        version = f"0.1.{number}"
+        select_version(source, previous, version)
+        previous = version
+        print(f"正在构建 Mac 测试版 {number}/3 …", flush=True)
+        run("cargo", "build", "--release", "--locked", "--target", target,
+            "-p", "rookieclip-daemon", cwd=source, env=environment)
+        executable = work / "cargo-target" / target / "release" / "rookieclip-daemon"
+        metadata = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1",
+                                  "--filter-platform", target, cwd=source, env=environment, capture=True))
+        daemon = next(item for item in metadata["packages"]
+                      if item["id"] in metadata["workspace_members"] and item["name"] == package.PACKAGE)
+        yield number, executable, package.notices(metadata, daemon["id"]), None
+
+
 def prepare(output, port):
     if output.exists():
         raise RuntimeError(f"Choose a fresh output directory. This path exists: {output}")
-    run("/usr/bin/xcrun", "--find", "clang", capture=True)
+    run("/usr/bin/xcrun", "--find", "swift", capture=True)
     architecture = platform.machine()
     target = next((key for key, value in package.MAC_TARGETS.items() if value == architecture), None)
     if target is None:
         raise RuntimeError(f"Unsupported Mac architecture: {architecture}")
-    run("cargo", "--version")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".sparkle-trial-", dir=output.parent) as temporary:
         work = Path(temporary)
@@ -131,16 +192,6 @@ def prepare(output, port):
         feed.mkdir()
         framework, signer = extract_sparkle(work)
         public, seed = trial_key(work)
-        source = work / "source"
-        source.mkdir()
-        shutil.copytree(REPO / "crates", source / "crates")
-        for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml"):
-            shutil.copy2(REPO / name, source / name)
-        with (source / "Cargo.toml").open("rb") as stream:
-            previous = tomllib.load(stream)["workspace"]["package"]["version"]
-        replace_once(source / "crates/daemon/src/main.rs", '"Library/Application Support/RookieClip"',
-                     json.dumps(DATA_DIR))
-        environment = dict(os.environ, CARGO_TARGET_DIR=str(work / "cargo-target"))
         feed_url = f"http://localhost:{port}/appcast.xml"
 
         def sign(path, *options):
@@ -152,34 +203,40 @@ def prepare(output, port):
         sign(seed_feed)
         sign(seed_feed, "--verify")
         hashes = set()
+        host_digest = None
         documents = {name: REPO / name for name in ("LICENSE", "README.md")}
-        for number in BUILDS:
+        for number, executable, notices_text, host_binary in trial_executables(work, target, architecture):
             version = f"0.1.{number}"
-            select_version(source, previous, version)
-            previous = version
-            print(f"正在构建 Mac 测试版 {number}/3 …", flush=True)
-            run("cargo", "build", "--release", "--locked", "--target", target,
-                "-p", "rookieclip-daemon", cwd=source, env=environment)
-            executable = work / "cargo-target" / target / "release" / "rookieclip-daemon"
-            if run(str(executable), "--version", capture=True) != f"rookieclip-daemon {version}":
+            if run("/usr/bin/lipo", "-archs", str(executable), capture=True) != architecture:
+                raise RuntimeError(f"Unexpected architecture for build {number}.")
+            if host_binary is None and run(str(executable), "--version", capture=True) != f"rookieclip-daemon {version}":
                 raise RuntimeError(f"Build {number} has an unexpected version.")
-            hashes.add(hashlib.sha256(executable.read_bytes()).hexdigest())
-            metadata = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1",
-                                      "--filter-platform", target, cwd=source, env=environment, capture=True))
-            daemon = next(item for item in metadata["packages"]
-                          if item["id"] in metadata["workspace_members"] and item["name"] == package.PACKAGE)
+            hashes.add(file_digest(executable))
             volume = work / f"build-{number}" / "volume"
             volume.mkdir(parents=True)
             app = package.create_app(
-                volume, executable, version, BUNDLE_ID, documents, package.notices(metadata, daemon["id"]),
+                volume, executable, version, BUNDLE_ID, documents, notices_text,
                 (framework, feed_url, public, str(number)), app_name=APP_NAME,
-                plist_overrides={"NSAppTransportSecurity": {"NSAllowsLocalNetworking": True}},
+                plist_overrides={
+                    **package.paste_client_settings(HOST_NAME, HOST_SOCKET),
+                    "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
+                },
             )
             run("/usr/bin/codesign", "--verify", "--deep", "--strict", str(app))
             archive = (products if number == 1 else feed) / f"RookieClip-Sparkle-Trial-{number}.app.zip"
             run("/usr/bin/ditto", "-c", "-k", "--keepParent", "--sequesterRsrc", str(app), str(archive))
             package.write_checksum(archive)
-            if number > 1:
+            if number == 1:
+                host = package.create_paste_host(
+                    volume, architecture, HOST_NAME, HOST_ID, HOST_SOCKET, app, BUNDLE_ID,
+                    executable=host_binary,
+                )
+                host_digest = bundle_digest(host)
+                initial_host = products / HOST_ARCHIVE
+                run("/usr/bin/ditto", "-c", "-k", "--keepParent", "--sequesterRsrc",
+                    str(host), str(initial_host))
+                package.write_checksum(initial_host)
+            else:
                 signature = sign(archive, "-p")
                 if len(base64.b64decode(signature, validate=True)) != 64:
                     raise RuntimeError("Invalid Sparkle archive signature.")
@@ -191,9 +248,12 @@ def prepare(output, port):
                 sign(offer, "--verify")
         if len(hashes) != len(BUILDS):
             raise RuntimeError("The three test executables must have different identities.")
-        (products / "trial.json").write_text(json.dumps({"port": port, "public_key": public}), encoding="utf-8")
+        (products / "trial.json").write_text(
+            json.dumps({"port": port, "public_key": public, "host_digest": host_digest}),
+            encoding="utf-8",
+        )
         products.rename(output)
-    print(f"三个 ad-hoc 测试包已生成。接下来运行 python3 scripts/test-macos-sparkle.py run --output \"{output}\"")
+    print(f"一份固定母程序和三份子程序已生成。接下来运行 python3 scripts/test-macos-sparkle.py run --output \"{output}\"")
 
 
 def installed_build(app, public):
@@ -218,11 +278,44 @@ def wait_for_build(app, public, expected):
     raise RuntimeError("120 秒内没看到新版进程。检查测试窗口是否关闭，以及终端中的下载记录。")
 
 
-def running(app):
-    executable = str(app / "Contents/MacOS/rookieclip-daemon")
+def app_pid(app, binary="rookieclip-daemon"):
+    executable = str(app / "Contents/MacOS" / binary)
     expression = re.escape(executable).replace("\\ ", " ") + "( .*)?"
-    return bool(run("/usr/bin/pgrep", "-fx", expression,
-                    capture=True, check=False))
+    matches = run("/usr/bin/pgrep", "-fx", expression, capture=True, check=False).splitlines()
+    if len(matches) > 1:
+        raise RuntimeError(f"测试程序同时运行了多个进程：{app}")
+    return int(matches[0]) if matches else None
+
+
+def running(app):
+    return app_pid(app) is not None
+
+
+def ensure_host(host):
+    if app_pid(host, HOST_BINARY) is None:
+        run("/usr/bin/open", "-g", str(host), "--args", "--paste-only")
+    for _ in range(40):
+        pid = app_pid(host, HOST_BINARY)
+        if pid:
+            return pid
+        time.sleep(0.25)
+    raise RuntimeError(f"没有看到固定母程序启动：{host}")
+
+
+def restart_host(host, previous_pid):
+    if app_pid(host, HOST_BINARY) != previous_pid:
+        raise RuntimeError("重启前母程序进程已变化。")
+    os.kill(previous_pid, signal.SIGTERM)
+    for _ in range(40):
+        if app_pid(host, HOST_BINARY) is None:
+            return ensure_host(host)
+        time.sleep(0.25)
+    raise RuntimeError("固定母程序未退出。")
+
+
+def add_result(output, label, result):
+    with (output / RESULTS).open("a", encoding="utf-8") as stream:
+        stream.write(f"{label}: {result}\n")
 
 
 class FeedHandler(SimpleHTTPRequestHandler):
@@ -234,9 +327,13 @@ class FeedHandler(SimpleHTTPRequestHandler):
 def run_trial(output):
     config = json.loads((output / "trial.json").read_text(encoding="utf-8"))
     app = Path.home() / "Applications" / f"{APP_NAME}.app"
+    host = app.parent / f"{HOST_NAME}.app"
     existing = installed_build(app, config["public_key"])
     if existing is None and app.exists():
         raise RuntimeError(f"测试安装位置已经有文件：{app}")
+    expected_digest = config["host_digest"]
+    if host.exists() and bundle_digest(host) != expected_digest:
+        raise RuntimeError(f"这个位置已有不同的母程序，请先移动它：{host}")
     feed = output / "feed"
     server = ThreadingHTTPServer(("127.0.0.1", config["port"]),
                                  partial(FeedHandler, directory=str(feed)))
@@ -244,6 +341,13 @@ def run_trial(output):
         app.parent.mkdir(exist_ok=True)
         run("/usr/bin/ditto", "-x", "-k", str(output / "RookieClip-Sparkle-Trial-1.app.zip"), str(app.parent))
         existing = 1
+    if not host.exists():
+        run("/usr/bin/ditto", "-x", "-k", str(output / HOST_ARCHIVE), str(host.parent))
+    if bundle_digest(host) != expected_digest:
+        server.server_close()
+        raise RuntimeError(f"这个位置已有不同的母程序，请先移动它：{host}")
+    baseline_host = ensure_host(host)
+    add_result(output, "固定母程序摘要", expected_digest)
     with server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -259,18 +363,34 @@ def run_trial(output):
                 if not running(app):
                     run("/usr/bin/open", "-g", str(app), "--args", "--panel")
                 wait_for_build(app, config["public_key"], number)
-                print(f"已看到测试版 {number} 运行。用 TextEdit 复制一段测试文本，再按 Option+V 选中并回车。")
+                if bundle_digest(host) != expected_digest or app_pid(host, HOST_BINARY) != baseline_host:
+                    raise RuntimeError("子程序升级期间，已授权的母程序内容或进程发生了变化。")
+                child = app_pid(app)
+                print(f"已看到子程序 {number}（PID {child}），母程序仍为 PID {baseline_host}。")
+                print("用 TextEdit 复制一段测试文本，再按 Option+V 选中并回车。")
                 if number == 1:
-                    print("这是基线。若系统首次要求辅助功能授权，先授权测试版，再确认自动粘贴成功。")
+                    print(f"这是基线。首次提示时，只给 {HOST_NAME} 授予辅助功能权限。")
+                    print("刚授权仍不能粘贴时，可输入 r 重启这份母程序，再验证基线。")
                 else:
-                    print("这一步先直接试自动粘贴，先别重新授权。若无法粘贴，记录结果后再授权以便测试下一跳。")
-                result = input("记录结果（例如：自动粘贴成功 / 重新授权后成功 / 失败但没有提示）：").strip()
-                with (output / RESULTS).open("a", encoding="utf-8") as stream:
-                    stream.write(f"构建 {number}: {result}\n")
+                    print("先直接试自动粘贴，遇到权限提示时先记录，保留本轮授权状态。")
+                result = input("记录结果（直接成功 / 要求授权 / 只能手动粘贴）：").strip()
+                if number == 1 and result.lower() == "r":
+                    baseline_host = restart_host(host, baseline_host)
+                    result = input("母程序已重启，再试一次粘贴并记录基线：").strip()
+                add_result(output, f"子程序 {number}（PID {child}，母程序 PID {baseline_host}）", result)
                 if number < BUILDS[-1]:
                     input("关闭测试版的窗口并从菜单栏退出测试版。确认退出后按回车开始下一跳。")
                     while running(app):
                         input("测试版仍在运行。请从菜单栏退出测试版，再按回车。")
+            child = app_pid(app)
+            input("两次升级已完成，按回车重启同一份母程序并保留当前子程序。")
+            restarted = restart_host(host, baseline_host)
+            if restarted == baseline_host or app_pid(app) != child or bundle_digest(host) != expected_digest:
+                raise RuntimeError("重启验证未观察到预期的母程序 PID 变化和子程序保持运行。")
+            print(f"母程序已从 PID {baseline_host} 重启为 {restarted}，子程序仍为 PID {child}。")
+            print("回到 TextEdit，用一条新文本直接测试自动粘贴。遇到授权提示时先记录。")
+            result = input("记录重启母程序后的结果：").strip()
+            add_result(output, f"重启母程序（PID {baseline_host} → {restarted}）", result)
             print(f"结果已写入 {output / RESULTS}")
         finally:
             server.shutdown()
@@ -280,7 +400,7 @@ def run_trial(output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("prepare", "run"))
-    parser.add_argument("--output", type=Path, default=REPO / "target/macos-sparkle-trial")
+    parser.add_argument("--output", type=Path, default=REPO / "target/macos-hosted-sparkle-trial")
     parser.add_argument("--port", type=int, default=48779, help="loopback feed port used by prepare")
     args = parser.parse_args()
     if platform.system() != "Darwin":

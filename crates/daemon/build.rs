@@ -26,17 +26,15 @@ fn main() {
         let update_source = "src/desktop/macos/updates.m";
         println!("cargo:rerun-if-changed={desktop_source}");
         println!("cargo:rerun-if-changed={update_source}");
+        println!("cargo:rerun-if-changed=src/desktop/macos/paste_ipc.h");
         cc::Build::new()
             .files([desktop_source, update_source])
+            .cargo_metadata(false)
             .flag("-fobjc-arc")
             .compile("rookieclip_macos_desktop");
-        for framework in [
-            "AppKit",
-            "ApplicationServices",
-            "Carbon",
-            "ServiceManagement",
-        ] {
-            println!("cargo:rustc-link-lib=framework={framework}");
-        }
+        println!(
+            "cargo:rustc-link-search=native={}",
+            std::env::var("OUT_DIR").expect("Cargo build output directory")
+        );
     }
 }

@@ -51,9 +51,9 @@ rookieclip/
 
 ## 安装和运行 macOS 版
 
-打开 `.dmg`，将 `RookieClip.app` 拖到映像里的「Applications（应用程序）」快捷方式，再从「应用程序」打开 RookieClip。Apple 芯片选择 `arm64`，Intel 芯片选择 `x86_64`。 [GitHub Releases](https://github.com/Rookie502/rookieclip/releases)
+打开 `.dmg`，将 `RookieClip.app` 和 `RookieClip Paste Host.app` 安装到同一个可写目录，例如当前用户的 `~/Applications`，再打开 `RookieClip.app`。它会在后台启动粘贴母程序。Apple 芯片选择 `arm64`，Intel 芯片选择 `x86_64`。 [GitHub Releases](https://github.com/Rookie502/rookieclip/releases)
 
-打开后可从菜单栏图标进入快捷面板和设置。默认按 `⌥ Option+V` 唤出面板。面板有焦点时按键会收起面板，焦点在别处时按键会将面板带回前台。快捷键冲突时尝试 `⌥ Option+⇧ Shift+V`。用方向键选择后按 `Enter` 粘回原应用，或按 `⌘+Enter` 只复制。粘贴成功后默认收起面板，可在「常规」关闭「粘贴后收起快捷面板」。第一次使用自动粘贴时，macOS 会请求辅助功能权限。选择手动粘贴时可直接按 `⌘+V`。
+打开后可从菜单栏图标进入快捷面板和设置。默认按 `⌥ Option+V` 唤出面板。面板有焦点时按键会收起面板，焦点在别处时按键会将面板带回前台。快捷键冲突时尝试 `⌥ Option+⇧ Shift+V`。用方向键选择后按 `Enter` 粘回原应用，或按 `⌘+Enter` 只复制。粘贴成功后默认收起面板，可在「常规」关闭「粘贴后收起快捷面板」。安装版第一次使用自动粘贴时，macOS 会请求为 **RookieClip Paste Host** 授予辅助功能权限。选择手动粘贴时可直接按 `⌘+V`。
 
 Mac 快捷面板使用系统圆角。新配置的外观默认跟随 macOS；在「常规 → 主题」可选「跟随系统」「浅色」或「深色」。
 
@@ -67,7 +67,7 @@ macOS 预发行版未使用 Developer ID 签名，也未经 Apple 公证。请�
 
 ## 构建
 
-需要 Rust stable 1.95 或更新版本。Windows x64 推荐 MSVC 工具链及 Windows SDK。
+需要 Rust stable 1.96 或更新版本。Windows x64 推荐 MSVC 工具链及 Windows SDK。
 
 ```powershell
 cargo build --workspace --locked
@@ -101,7 +101,7 @@ python3 scripts/package-macos.py --target "$target" --installer \
   --update-public-key "$ROOKIECLIP_SPARKLE_PUBLIC_KEY" --build-number 9
 ```
 
-用 Sparkle 工具签署生成的 `.app.zip` 和 appcast，然后将二者放在配置的发布地址。每个架构使用自己的 appcast。将预览 DMG 里的应用安装到当前用户可写的位置后，应用每六小时检查更新，并在剪贴板和窗口空闲时静默切换。首次打开按 macOS 提示完成授权。在接入公开发布前，用正式打包产物连续升级两个版本，确认辅助功能、登录项和配对钥匙串。
+用 Sparkle 工具签署生成的 `.app.zip` 和 appcast，然后将二者放在配置的发布地址。每个架构使用自己的 appcast。将预览 DMG 的两份应用安装到当前用户可写的同一目录后，桌面子程序每六小时检查更新，并在剪贴板和窗口空闲时静默切换。Sparkle 更新包只包含桌面子程序。日常升级保留首次安装的粘贴母程序。在接入公开发布前，用正式打包产物连续升级两个版本，确认辅助功能、登录项和配对钥匙串。
 
 测试 ad-hoc 签名升级前后的自动粘贴授权时，可以用隔离的测试构建和本机更新源。 [macOS 授权测试步骤](docs/macos-sparkle-test.md)
 

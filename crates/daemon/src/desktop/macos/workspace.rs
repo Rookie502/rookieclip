@@ -39,6 +39,7 @@ impl Shell {
             unsafe { native::rc_desktop_create(send, (&mut *sender as *mut Sender<Event>).cast()) };
         let native = NonNull::new(native)
             .ok_or_else(|| io::Error::other("could not initialize the macOS application"))?;
+        unsafe { native::rc_desktop_start_paste_host() };
         Ok(Self {
             native,
             events,

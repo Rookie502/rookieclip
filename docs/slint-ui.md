@@ -2,7 +2,7 @@
 
 ## 工具版本与职责
 
-Windows 程序固定使用 Slint 1.19.1、Fluent 标准控件和 Winit 软件渲染。Rust 最低版本为 1.95。默认字体为 Windows 的 Microsoft YaHei UI，Slint 通过 Winit 接收系统键盘和 IME 事件。快捷键回调会检查正在进行的 IME 组合。 [Slint 1.19.1](https://github.com/slint-ui/slint/releases/tag/v1.19.1) [桌面后端](https://docs.slint.dev/latest/docs/slint/guide/backends-and-renderers/backend_winit/)
+Windows 程序固定使用 Slint 1.19.1、Fluent 标准控件和 Winit 软件渲染。Rust 最低版本为 1.96。默认字体为 Windows 的 Microsoft YaHei UI，Slint 通过 Winit 接收系统键盘和 IME 事件。快捷键回调会检查正在进行的 IME 组合。 [Slint 1.19.1](https://github.com/slint-ui/slint/releases/tag/v1.19.1) [桌面后端](https://docs.slint.dev/latest/docs/slint/guide/backends-and-renderers/backend_winit/)
 
 `ui/main.slint` 导出快捷面板和主窗口。设计变量、历史条目、设置行、设备列表和储存进度条各由共享组件负责。Rust 用 Slint 属性、数据模型和回调更新视图。历史列表使用 `ListView` 虚拟化，缩略图与来源应用图标由后台线程按需生成并缓存。
 

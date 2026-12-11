@@ -55,6 +55,8 @@ rookieclip/
 
 打开后可从菜单栏图标进入快捷面板和设置。默认按 `⌥ Option+V` 唤出面板。面板有焦点时按键会收起面板，焦点在别处时按键会将面板带回前台。快捷键冲突时尝试 `⌥ Option+⇧ Shift+V`。用方向键选择后按 `Enter` 粘回原应用，或按 `⌘+Enter` 只复制。粘贴成功后默认收起面板，可在「常规」关闭「粘贴后收起快捷面板」。安装版第一次使用自动粘贴时，macOS 会请求为 **RookieClip Paste Host** 授予辅助功能权限。选择手动粘贴时可直接按 `⌘+V`。
 
+首次授权后，请在「活动监视器」退出粘贴母程序，再从原安装目录重新打开 `RookieClip Paste Host.app`。随后用快捷面板再试一次自动粘贴。
+
 Mac 快捷面板使用系统圆角。新配置的外观默认跟随 macOS；在「常规 → 主题」可选「跟随系统」「浅色」或「深色」。
 
 历史主窗口与 Windows 版使用相同的历史、同步和设置界面。登录启动使用 macOS 的登录项，需 macOS 13 或更新版本。使用便携 ZIP 时，在解压目录运行 `./rookieclip-daemon --ui` 打开主窗口，或使用 `--popup` 打开快捷面板和 `--panel` 从菜单栏启动。
@@ -102,6 +104,8 @@ python3 scripts/package-macos.py --target "$target" --installer \
 ```
 
 用 Sparkle 工具签署生成的 `.app.zip` 和 appcast，然后将二者放在配置的发布地址。每个架构使用自己的 appcast。将预览 DMG 的两份应用安装到当前用户可写的同一目录后，桌面子程序每六小时检查更新，并在剪贴板和窗口空闲时静默切换。Sparkle 更新包只包含桌面子程序。日常升级保留首次安装的粘贴母程序。在接入公开发布前，用正式打包产物连续升级两个版本，确认辅助功能、登录项和配对钥匙串。
+
+发布预发行版时，为 CI 启用 `macos_updates` 以生成签名的子程序更新包和两个架构的 appcast。发行包上线后，把两份签名 appcast 更新到 `macos-preview` 分支。后续版本使用同一个 `ROOKIECLIP_MACOS_UPDATE_SEED`，并让构建号递增。
 
 测试 ad-hoc 签名升级前后的自动粘贴授权时，可以用隔离的测试构建和本机更新源。 [macOS 授权测试步骤](docs/macos-sparkle-test.md)
 

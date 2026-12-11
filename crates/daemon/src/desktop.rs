@@ -1,8 +1,6 @@
 //! Shared Slint desktop host.
 
 mod assets;
-#[cfg(windows)]
-mod brand;
 #[cfg_attr(target_os = "macos", path = "desktop/macos/focus.rs")]
 mod focus;
 mod instance;
@@ -16,8 +14,6 @@ pub(super) mod macos_updates;
 mod platform;
 mod prefs;
 mod settings;
-#[cfg(windows)]
-mod tray_menu;
 mod view;
 #[cfg_attr(target_os = "macos", path = "desktop/macos/workspace.rs")]
 mod workspace;
@@ -65,6 +61,17 @@ pub(super) fn run(
     #[cfg(windows)]
     if probe.is_some() {
         History::check_update_schema(&path)?;
+    }
+    #[cfg(windows)]
+    if probe.is_none() && !rookieclip_daemon::resident::active() {
+        let mode = match launch {
+            Launch::Quick => "--popup",
+            Launch::History => "--ui",
+            Launch::Hidden => "--panel",
+        };
+        if rookieclip_daemon::resident::start_if_installed(mode, networked)? {
+            return Ok(());
+        }
     }
     #[cfg(windows)]
     let register_now = probe.is_none();
@@ -219,6 +226,8 @@ pub(super) fn run(
         pending_delete: None,
         serial: 0,
         hotkey_ready,
+        #[cfg(windows)]
+        resident_dark: dark,
         update_activity,
         capture_ready,
         exit_requested: false,
@@ -278,6 +287,8 @@ pub(super) fn run(
             _ => {}
         }
         ui.tick();
+        #[cfg(windows)]
+        ui.publish_resident_state();
         #[cfg(windows)]
         let ready = timer_updater
             .borrow_mut()
@@ -768,12 +779,36 @@ struct Desktop {
     serial: u64,
     hotkey_ready: bool,
     hotkey_note: String,
+    #[cfg(windows)]
+    resident_dark: bool,
     update_activity: Activity,
     capture_ready: Arc<AtomicBool>,
     exit_requested: bool,
 }
 
 impl Desktop {
+    #[cfg(windows)]
+    fn publish_resident_state(&mut self) {
+        use rookieclip_daemon::resident;
+        let mut state = 0;
+        if self.applied.start_on_login {
+            state |= resident::LOGIN;
+        }
+        if self.applied.private_mode {
+            state |= resident::PRIVATE_MODE;
+        }
+        if self.resident_dark {
+            state |= resident::DARK;
+        }
+        if self.preferences.private_available() {
+            state |= resident::PRIVATE_READY;
+        }
+        if self.preferences.startup_available() {
+            state |= resident::LOGIN_READY;
+        }
+        self.shell.publish(state);
+    }
+
     fn update_idle(&self) -> bool {
         !self.exit_requested
             && self.capture_ready.load(Ordering::Acquire)
@@ -791,6 +826,21 @@ impl Desktop {
             workspace::Event::Hotkey => self.open_quick(QuickOpen::Toggle),
             #[cfg(windows)]
             workspace::Event::Recreate => self.shell.recreate_tray(),
+            #[cfg(windows)]
+            workspace::Event::HostedAction(action) => {
+                use rookieclip_daemon::resident;
+                match action {
+                    resident::HOTKEY => self.open_quick(QuickOpen::Toggle),
+                    resident::QUICK => self.open_quick(QuickOpen::Show),
+                    resident::TRAY_OPEN => self.tray_click(),
+                    resident::HISTORY => self.open_history(),
+                    resident::SETTINGS => self.tray_command(workspace::TrayCommand::Settings),
+                    resident::STARTUP => self.tray_command(workspace::TrayCommand::Startup),
+                    resident::PRIVATE => self.tray_command(workspace::TrayCommand::Private),
+                    resident::QUIT => self.tray_command(workspace::TrayCommand::Exit),
+                    _ => {}
+                }
+            }
             workspace::Event::QuickSize => {
                 if let Some(size) = platform::quick_size(self.panes[QUICK].view.handle()) {
                     if size.0 > 0 && size.1 > 0 && size != self.quick_size {
@@ -831,6 +881,10 @@ impl Desktop {
                 }
                 if self.applied.appearance == rookieclip_core::config::Appearance::System {
                     let dark = platform::effective_dark();
+                    #[cfg(windows)]
+                    {
+                        self.resident_dark = dark;
+                    }
                     for pane in &self.panes {
                         pane.view.set_dark(dark);
                     }
@@ -838,6 +892,8 @@ impl Desktop {
             }
             workspace::Event::Exit => {
                 self.exit_requested = true;
+                #[cfg(windows)]
+                rookieclip_daemon::resident::request_exit();
                 let _ = slint::quit_event_loop();
             }
         }
@@ -853,6 +909,8 @@ impl Desktop {
             workspace::TrayCommand::Private => self.preferences.toggle_private(),
             workspace::TrayCommand::Exit => {
                 self.exit_requested = true;
+                #[cfg(windows)]
+                rookieclip_daemon::resident::request_exit();
                 let _ = slint::quit_event_loop();
             }
         }
@@ -1361,6 +1419,10 @@ impl Desktop {
             || self.applied.ui_scale_percent != current.ui_scale_percent
         {
             let dark = platform::apply_appearance(current.appearance);
+            #[cfg(windows)]
+            {
+                self.resident_dark = dark;
+            }
             for pane in &self.panes {
                 pane.view.appearance(&current, dark);
             }

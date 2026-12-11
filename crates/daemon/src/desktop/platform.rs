@@ -27,7 +27,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-pub(super) const QUICK_SIZE: u32 = WM_APP + 31;
+use rookieclip_daemon::windows_shell::QUICK_SIZE;
 
 pub(super) type WindowHandle = HWND;
 pub(super) const PLATFORM_NAME: &str = "Windows";
@@ -73,10 +73,6 @@ pub(super) fn reduce_motion() -> bool {
         )
     };
     !enabled.as_bool()
-}
-
-pub(super) fn tray_dark() -> bool {
-    windows_uses_dark_theme(w!("SystemUsesLightTheme"))
 }
 
 fn windows_uses_dark_theme(setting: PCWSTR) -> bool {
@@ -327,7 +323,9 @@ pub(super) fn set_startup(prefs: &Preferences) -> rookieclip_core::Result<()> {
         } else {
             "--ui"
         };
-        let bytes = wide(&format!("\"{}\" {mode}", exe.display()));
+        let command = rookieclip_daemon::resident::startup_command(mode)
+            .unwrap_or_else(|| format!("\"{}\" {mode}", exe.display()));
+        let bytes = wide(&command);
         let size = (bytes.len() * size_of::<u16>()) as u32;
         unsafe {
             RegSetKeyValueW(

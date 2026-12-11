@@ -10,6 +10,10 @@ on:
         description: Build the Windows installer and update feed
         type: boolean
         default: false
+      macos_updates:
+        description: Package and sign the macOS preview update feed
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -115,7 +119,7 @@ jobs:
           $tools = Join-Path $env:RUNNER_TEMP 'velopack'
           dotnet tool install vpk --tool-path $tools --version 1.2.161
           if ($LASTEXITCODE -ne 0) { throw 'Could not install Velopack.' }
-          ./scripts/package-update-windows.ps1 -PortableArchive $env:PORTABLE_ARCHIVE -OutputDirectory target/updates -Vpk (Join-Path $tools 'vpk.exe')
+          ./scripts/package-update-windows.ps1 -PortableArchive $env:PORTABLE_ARCHIVE -OutputDirectory target/updates -Vpk (Join-Path $tools 'vpk.exe') -FetchPrevious
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -195,8 +199,16 @@ jobs:
 
       - name: Package and smoke-test the ZIP and DMG installer
         id: package
+        env:
+          MACOS_UPDATES: ${{ inputs.macos_updates }}
+          ROOKIECLIP_MACOS_UPDATE_SEED: ${{ inputs.macos_updates && secrets.ROOKIECLIP_MACOS_UPDATE_SEED || '' }}
         run: |
-          archive="$(python3 scripts/package-macos.py --target "$ROOKIECLIP_TARGET" --installer)"
+          if [[ "$MACOS_UPDATES" == true ]]; then
+            archive="$(python3 scripts/package-macos-release.py --target "$ROOKIECLIP_TARGET" --repository "$GITHUB_REPOSITORY")"
+          else
+            archive="$(python3 scripts/package-macos.py --target "$ROOKIECLIP_TARGET" --installer)"
+          fi
+          unset ROOKIECLIP_MACOS_UPDATE_SEED
           installer="${archive%.zip}.dmg"
           (cd "$(dirname "$archive")" &&
             shasum -a 256 -c "$(basename "$archive").sha256" "$(basename "$installer").sha256")
@@ -306,6 +318,17 @@ jobs:
           path: |
             ${{ steps.package.outputs.installer }}
             ${{ steps.package.outputs.installer }}.sha256
+          if-no-files-found: error
+
+      - name: Upload signed macOS update
+        if: inputs.macos_updates
+        uses: actions/upload-artifact@v7
+        with:
+          name: rookieclip-macos-${{ matrix.arch }}-update
+          path: |
+            target/dist/rookieclip-*-macos-${{ matrix.arch }}.app.zip
+            target/dist/rookieclip-*-macos-${{ matrix.arch }}.app.zip.sha256
+            target/dist/appcast-${{ matrix.arch }}.xml
           if-no-files-found: error
 
       - name: Upload Mac desktop preview

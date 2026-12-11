@@ -83,10 +83,12 @@ impl Prepared {
             locator.get_update_path(),
             prepared.directory.join("previous-updater.exe"),
         )?;
-        fs::copy(
-            locator.get_main_exe_path(),
-            prepared.directory.join(SUPERVISOR),
-        )?;
+        if !crate::resident::attached() {
+            fs::copy(
+                locator.get_main_exe_path(),
+                prepared.directory.join(SUPERVISOR),
+            )?;
+        }
         Ok(prepared)
     }
 
@@ -103,9 +105,13 @@ impl Prepared {
             self.directory.join("plan.json"),
             serde_json::to_vec(&self.plan)?,
         )?;
-        background(self.directory.join(SUPERVISOR).as_os_str())
-            .arg("--supervise-update")
-            .spawn()?;
+        if crate::resident::attached() {
+            crate::resident::submit_update(&self.directory)?;
+        } else {
+            background(self.directory.join(SUPERVISOR).as_os_str())
+                .arg("--supervise-update")
+                .spawn()?;
+        }
         // The supervisor owns the backup from this point onward.
         self.directory.clear();
         Ok(())
@@ -166,35 +172,69 @@ pub fn supervise() -> io::Result<()> {
     if exe.file_name() != Some(OsStr::new(SUPERVISOR)) {
         return Err(io::Error::other("invalid supervisor path"));
     }
+    let plan = read_plan(directory)?;
+    let mut hotkey = HotkeyWindow::new(plan.hotkey, plan.dark);
+    run_plan(directory, &plan, &mut hotkey)?;
+    Ok(())
+}
+
+pub(crate) trait UpdateShell {
+    fn poll(&mut self);
+    fn release(&mut self) -> Option<Foreground>;
+    fn configure_child(&self, _: &mut Command) {}
+    fn spawned(&mut self, _: u32) {}
+}
+
+fn read_plan(directory: &Path) -> io::Result<Plan> {
     let plan: Plan = serde_json::from_slice(&fs::read(directory.join("plan.json"))?)?;
     if directory.parent() != Some(staging_dir(&plan.root).as_path()) || !safe_package(&plan.package)
     {
         return Err(io::Error::other("invalid update handoff plan"));
     }
+    Ok(plan)
+}
+
+pub(crate) fn supervise_resident(
+    directory: &Path,
+    root: &Path,
+    old_pid: u32,
+    shell: &mut impl UpdateShell,
+) -> io::Result<Child> {
+    let plan = read_plan(directory)?;
+    if plan.root != root || plan.old_pid != old_pid {
+        return Err(io::Error::other(
+            "update does not belong to the active desktop",
+        ));
+    }
+    run_plan(directory, &plan, shell)
+}
+
+fn run_plan(directory: &Path, plan: &Plan, shell: &mut impl UpdateShell) -> io::Result<Child> {
     let locator = auto_locate_app_manifest(LocationContext::FromSpecifiedRootDir(
         plan.root.clone(),
         None,
     ))
     .map_err(io::Error::other)?;
     let current = locator.get_current_bin_dir();
-    let mut hotkey = HotkeyWindow::new(plan.hotkey, plan.dark);
-    let result = apply_and_probe(directory, &locator, &plan, &mut hotkey);
-    if let Err(error) = result {
-        let _ = fs::write(directory.join("failure.txt"), error.to_string());
-        wait_for_old_process(plan.old_pid, &mut hotkey)?;
-        rollback(directory, &locator, &current, &plan, &mut hotkey)?;
-    }
+    let child = match apply_and_probe(directory, &locator, plan, shell) {
+        Ok(child) => child,
+        Err(error) => {
+            let _ = fs::write(directory.join("failure.txt"), error.to_string());
+            wait_for_old_process(plan.old_pid, shell)?;
+            rollback(directory, &locator, &current, plan, shell)?
+        }
+    };
     let _ = fs::remove_dir_all(directory.join("previous"));
     let _ = fs::remove_file(directory.join("previous-updater.exe"));
-    Ok(())
+    Ok(child)
 }
 
 fn apply_and_probe(
     directory: &Path,
     locator: &VelopackLocator,
     plan: &Plan,
-    hotkey: &mut HotkeyWindow,
-) -> io::Result<()> {
+    shell: &mut impl UpdateShell,
+) -> io::Result<Child> {
     let root = locator.get_root_dir();
     let packages = locator.get_packages_dir();
     let mut installer = background(locator.get_update_path().as_os_str())
@@ -209,7 +249,7 @@ fn apply_and_probe(
         .arg("--log")
         .arg(directory.join("apply.log"))
         .spawn()?;
-    let status = wait_for(&mut installer, APPLY_TIMEOUT, hotkey)?;
+    let status = wait_for(&mut installer, APPLY_TIMEOUT, shell)?;
     if !status.success() {
         return Err(io::Error::other(format!("Velopack exited with {status}")));
     }
@@ -220,23 +260,25 @@ fn apply_and_probe(
             "Velopack did not switch to the expected version",
         ));
     }
-    let mut candidate = daemon(locator.get_current_bin_dir().as_path(), plan.networked)
-        .env(HANDOFF_ENV, directory)
-        .spawn()?;
+    let mut command = daemon(locator.get_current_bin_dir().as_path(), plan.networked);
+    command.env(HANDOFF_ENV, directory);
+    shell.configure_child(&mut command);
+    let mut candidate = command.spawn()?;
+    shell.spawned(candidate.id());
     let deadline = Instant::now() + START_TIMEOUT;
     let mut released = false;
     loop {
-        hotkey.poll();
+        shell.poll();
         if let Some(status) = candidate.try_wait()? {
             return Err(io::Error::other(format!(
                 "the upgraded daemon exited with {status}"
             )));
         }
         if released && directory.join(ACCEPTED).is_file() {
-            return Ok(());
+            return Ok(candidate);
         }
         if !released && directory.join(READY).is_file() {
-            let request = hotkey.release();
+            let request = shell.release();
             if let Err(error) = fs::write(directory.join(RELEASED), serde_json::to_vec(&request)?) {
                 stop(&mut candidate)?;
                 return Err(error);
@@ -256,8 +298,8 @@ fn rollback(
     locator: &VelopackLocator,
     current: &Path,
     plan: &Plan,
-    hotkey: &mut HotkeyWindow,
-) -> io::Result<()> {
+    shell: &mut impl UpdateShell,
+) -> io::Result<Child> {
     let rejected = staging_dir(&locator.get_root_dir()).join(FAILED_VERSION);
     let _ = fs::write(rejected, &plan.version);
     let failed = directory.join("failed");
@@ -276,20 +318,24 @@ fn rollback(
         directory.join("previous-updater.exe"),
         locator.get_update_path(),
     );
-    let _ = hotkey.release();
-    daemon(current, plan.networked).spawn()?;
+    let _ = shell.release();
+    let mut command = daemon(current, plan.networked);
+    shell.configure_child(&mut command);
+    let child = command.spawn()?;
+    shell.spawned(child.id());
     let _ = fs::remove_dir_all(failed);
-    fs::write(directory.join("rolled-back"), [])
+    fs::write(directory.join("rolled-back"), [])?;
+    Ok(child)
 }
 
 fn wait_for(
     child: &mut Child,
     timeout: Duration,
-    hotkey: &mut HotkeyWindow,
+    shell: &mut impl UpdateShell,
 ) -> io::Result<std::process::ExitStatus> {
     let deadline = Instant::now() + timeout;
     loop {
-        hotkey.poll();
+        shell.poll();
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
@@ -301,7 +347,7 @@ fn wait_for(
     }
 }
 
-fn wait_for_old_process(pid: u32, hotkey: &mut HotkeyWindow) -> io::Result<()> {
+fn wait_for_old_process(pid: u32, shell: &mut impl UpdateShell) -> io::Result<()> {
     let process = match unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
         Ok(process) => process,
         Err(error) if error.code() == ERROR_INVALID_PARAMETER.to_hresult() => return Ok(()),
@@ -309,7 +355,7 @@ fn wait_for_old_process(pid: u32, hotkey: &mut HotkeyWindow) -> io::Result<()> {
     };
     let deadline = Instant::now() + START_TIMEOUT;
     let result = loop {
-        hotkey.poll();
+        shell.poll();
         match unsafe { WaitForSingleObject(process, POLL_INTERVAL.as_millis() as u32) } {
             WAIT_OBJECT_0 => break Ok(()),
             WAIT_TIMEOUT if Instant::now() < deadline => {}
@@ -329,7 +375,7 @@ fn stop(child: &mut Child) -> io::Result<()> {
     Ok(())
 }
 
-fn daemon(current: &Path, networked: bool) -> Command {
+pub(crate) fn daemon(current: &Path, networked: bool) -> Command {
     let mut command = background(current.join("rookieclip-daemon.exe").as_os_str());
     command.arg("--panel").env_remove(HANDOFF_ENV);
     if networked {
@@ -338,7 +384,7 @@ fn daemon(current: &Path, networked: bool) -> Command {
     command
 }
 
-fn background(exe: &OsStr) -> Command {
+pub(crate) fn background(exe: &OsStr) -> Command {
     let mut command = Command::new(exe);
     command
         .creation_flags(CREATE_NO_WINDOW.0)
@@ -348,7 +394,7 @@ fn background(exe: &OsStr) -> Command {
     command
 }
 
-fn staging_dir(root: &Path) -> PathBuf {
+pub(crate) fn staging_dir(root: &Path) -> PathBuf {
     // Velopack stops every running executable under the install root.
     let name = root.file_name().unwrap_or_default();
     let base = if name == OsStr::new(HANDOFF) {
@@ -419,14 +465,19 @@ struct HotkeyWindow {
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
-struct Foreground {
+pub(crate) struct Foreground {
     handle: usize,
     thread: u32,
     process: u32,
 }
 
 impl Foreground {
-    fn current() -> Self {
+    pub(crate) fn capture() -> Option<Self> {
+        let foreground = Self::current();
+        (foreground.thread != 0).then_some(foreground)
+    }
+
+    pub(crate) fn current() -> Self {
         let handle = unsafe { GetForegroundWindow() };
         let mut process = 0;
         let thread = unsafe { GetWindowThreadProcessId(handle, Some(&mut process)) };
@@ -448,7 +499,9 @@ impl HotkeyWindow {
             dark,
         }
     }
+}
 
+impl UpdateShell for HotkeyWindow {
     fn poll(&mut self) {
         const ID: i32 = 1;
         let mut message = MSG::default();

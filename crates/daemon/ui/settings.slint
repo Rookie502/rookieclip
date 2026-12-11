@@ -18,6 +18,7 @@ export global PreferencesUi {
     in-out property <length> scroll-y;
     in property <bool> busy;
     in property <string> status;
+    in property <string> validation;
     in property <string> content-value;
     in property <float> content-fraction;
     in property <bool> content-limited;
@@ -31,13 +32,15 @@ export global PreferencesUi {
     in property <bool> native-dialogs;
     in property <bool> confirm-clear;
     in property <bool> confirm-retention;
+    in property <int> retention-field: -1;
     callback edit(int, string);
+    callback commit(int);
     callback action(string);
 }
 
 component MacChoice inherits ContextMenuArea {
     in property <SettingRow> field;
-    enabled: !PreferencesUi.busy && root.field.choices.length > 0;
+    enabled: root.field.choices.length > 0;
     vertical-stretch: 0;
     min-width: 78px;
     min-height: 26px * Theme.scale;
@@ -108,7 +111,8 @@ component MacChoice inherits ContextMenuArea {
 component PreferenceRow inherits VerticalLayout {
     in property <SettingRow> field;
     HorizontalLayout {
-        min-height: 52px * Theme.scale;
+        min-height: max(52px * Theme.scale,
+            row-label.preferred-height + row-description.preferred-height + 2.5 * Theme.unit);
         padding-top: Theme.unit;
         padding-bottom: Theme.unit;
         padding-left: 2 * Theme.unit;
@@ -118,14 +122,14 @@ component PreferenceRow inherits VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
             spacing: Theme.unit / 2;
-            Text {
+            row-label := Text {
                 text: root.field.label;
                 color: Theme.ink;
                 font-size: Theme.body;
                 font-weight: 600;
                 wrap: word-wrap;
             }
-            Note { text: root.field.description; }
+            row-description := Note { text: root.field.description; }
         }
         VerticalLayout {
             width: (root.field.wide-editor ? 38 : 31) * Theme.unit;
@@ -136,7 +140,6 @@ component PreferenceRow inherits VerticalLayout {
                 Switch {
                     accessible-label: root.field.label;
                     checked: root.field.value == "true";
-                    enabled: !PreferencesUi.busy;
                     toggled => { PreferencesUi.edit(root.field.id, self.checked ? "true" : "false"); }
                 }
             }
@@ -147,23 +150,25 @@ component PreferenceRow inherits VerticalLayout {
                 toggle: true;
                 quiet: true;
                 selected: root.field.value == "true";
-                enabled: !PreferencesUi.busy;
                 activated => { PreferencesUi.edit(root.field.id, root.field.value == "true" ? "false" : "true"); }
             }
             if root.field.editor == 1 : LineEdit {
                 preferred-width: 112px * Theme.scale;
                 min-width: 76px;
                 accessible-label: root.field.label;
-                enabled: !PreferencesUi.busy;
+                enabled: PreferencesUi.retention-field != root.field.id;
                 text: root.field.value;
                 edited(text) => { PreferencesUi.edit(root.field.id, text); }
+                accepted(_) => { PreferencesUi.commit(root.field.id); }
+                changed has-focus => {
+                    if (!self.has-focus) { PreferencesUi.commit(root.field.id); }
+                }
             }
             if root.field.editor == 2 && Theme.macos : MacChoice { field: root.field; }
             if root.field.editor == 2 && !Theme.macos : ComboBox {
                 preferred-width: 120px * Theme.scale;
                 min-width: 78px;
                 accessible-label: root.field.label;
-                enabled: !PreferencesUi.busy;
                 model: root.field.choices;
                 current-index: root.field.choice;
                 selected(value) => { PreferencesUi.edit(root.field.id, value); }
@@ -331,20 +336,17 @@ export component PreferencesBody inherits Rectangle {
             HorizontalLayout {
                 spacing: Theme.unit;
                 ActionButton { label: "取消"; activated => { PreferencesUi.action("cancel-save"); } }
-                ActionButton { label: "确认保存"; primary: true; activated => { PreferencesUi.action("confirm-save"); } }
+                ActionButton { label: "确认降低"; primary: true; activated => { PreferencesUi.action("confirm-save"); } }
                 Rectangle { horizontal-stretch: 1; }
             }
         }
         if root.section != 5 : Rule {}
         if root.section != 5 : HorizontalLayout {
             padding-right: 3 * Theme.unit;
-            spacing: Theme.unit;
-            StatusBar { message: PreferencesUi.status; horizontal-stretch: 1; }
-            ActionButton {
-                label: PreferencesUi.busy ? "处理中…" : "保存设置";
-                primary: true;
-                enabled: !PreferencesUi.busy && !PreferencesUi.confirm-retention;
-                activated => { PreferencesUi.action("save"); }
+            StatusBar {
+                message: PreferencesUi.validation != "" ? PreferencesUi.validation
+                    : PreferencesUi.confirm-retention ? "" : PreferencesUi.status;
+                horizontal-stretch: 1;
             }
         }
     }

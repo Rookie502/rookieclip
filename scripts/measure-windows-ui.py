@@ -341,7 +341,7 @@ def screenshot(window, path):
 
 
 def exercise_setting(window, database, process, directory):
-    """Drive the general settings page in the default 90% profile."""
+    """Verify automatic writes and retention confirmation in the default 90% profile."""
     client = win.RECT()
     if not get_client(window, ctypes.byref(client)):
         raise ctypes.WinError(ctypes.get_last_error())
@@ -358,9 +358,50 @@ def exercise_setting(window, database, process, directory):
     click(60, 137)  # 常规
     screenshot(window, directory / "general-before.png")
     click(width - 55, 322)  # 单击条目后复制并收起，位于托盘单击动作下一组。
-    click(width - 42, height - 29)  # 保存设置
-    screenshot(window, directory / "general-after.png")
     until(lambda: profile_value(database, "quick_click_to_copy") is True, process, 3)
+    screenshot(window, directory / "general-after.png")
+
+    scan_code = api(user, "MapVirtualKeyW", win.UINT, win.UINT, win.UINT)
+
+    def key(virtual_key, extended=False):
+        info = 1 | (scan_code(virtual_key, 0) << 16) | (int(extended) << 24)
+        send(window, 0x0100, virtual_key, info)  # WM_KEYDOWN
+        time.sleep(0.035)
+        send(window, 0x0101, virtual_key, info | (3 << 30))  # WM_KEYUP
+
+    def enter_history_limit(value):
+        click(width - 86, 339)  # 最大保留条数
+        key(0x24, extended=True)  # Home
+        for _ in range(3):
+            key(0x2E, extended=True)  # Delete
+        for digit in value:
+            key(ord(digit))
+
+    def request_lower_history_limit(previous):
+        enter_history_limit("1")
+        time.sleep(0.6)
+        if profile_value(database, "history_entries") != previous:
+            raise AssertionError("typing a lower history limit changed the saved setting")
+        key(0x0D)  # Enter
+        time.sleep(0.18)
+        if profile_value(database, "history_entries") != previous:
+            raise AssertionError("the history limit changed before confirmation")
+
+    click(60, 180)  # 储存
+    request_lower_history_limit(200)
+    screenshot(window, directory / "retention-confirmation.png")
+    click(168, height - 83)  # 取消
+    if profile_value(database, "history_entries") != 200:
+        raise AssertionError("cancel did not preserve the previous history limit")
+    enter_history_limit("201")
+    key(0x0D)
+    until(lambda: profile_value(database, "history_entries") == 201, process, 3)
+    request_lower_history_limit(201)
+    click(225, height - 83)  # 确认降低
+    until(lambda: profile_value(database, "history_entries") == 1, process, 3)
+    enter_history_limit("200")
+    key(0x0D)
+    until(lambda: profile_value(database, "history_entries") == 200, process, 3)
 
 
 def measure(executable, repetitions, idle_seconds, directory, private_desktop, exercise,
@@ -463,6 +504,7 @@ def measure(executable, repetitions, idle_seconds, directory, private_desktop, e
             if exercise:
                 exercise_setting(manager, database, process, directory)
                 result["quick_click_preference_saved"] = True
+                result["retention_confirmation_verified"] = True
             send(manager, WM_CLOSE)
             until(lambda: not visible(manager), process)
             result["manager_closed"] = memory(process)

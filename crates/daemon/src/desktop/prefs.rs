@@ -1,6 +1,6 @@
 //! Slint preference model and serialized persistence jobs.
 
-use std::collections::HashSet;
+use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -21,9 +21,10 @@ const GENERAL: usize = 2;
 const STORAGE: usize = 3;
 const PRIVACY: usize = 4;
 const ABOUT: usize = 5;
+const INPUT_SETTLE: Duration = Duration::from_millis(400);
 
 #[repr(usize)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Field {
     Login,
     Hidden,
@@ -56,6 +57,12 @@ enum Field {
     TrayClick,
 }
 use Field::*;
+
+impl Field {
+    fn controls_retention(self) -> bool {
+        matches!(self, Days | Count | Space)
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Input {
@@ -293,7 +300,7 @@ const TRAY_ACTIONS: [(&str, TrayClickAction); 4] = [
 ];
 
 enum Job {
-    Save(Box<Preferences>, PortablePreferences),
+    Save(Change, bool),
     QuickSize((i32, i32)),
     Startup(bool),
     TogglePrivate,
@@ -302,11 +309,25 @@ enum Job {
     Quit,
 }
 enum Reply {
-    Saved(Result<Box<Preferences>, String>),
+    Saved(Change, Result<(), String>),
     Startup(Result<bool, String>),
     Private(Result<bool, String>),
     Usage(Result<Usage, String>),
     History(Result<(), String>),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Change {
+    field: Field,
+    value: String,
+    choice: usize,
+}
+
+struct Edit {
+    change: Change,
+    due: Option<Instant>,
+    approved: bool,
+    error: Option<String>,
 }
 
 pub struct Page {
@@ -320,9 +341,10 @@ pub struct Page {
     replies: Receiver<Reply>,
     stats_at: Option<Instant>,
     pending: bool,
-    retention: Option<(Preferences, PortablePreferences)>,
-    displayed: PortablePreferences,
-    edits: HashSet<i32>,
+    retention: Option<i32>,
+    displayed: Preferences,
+    edits: BTreeMap<i32, Edit>,
+    typing: Option<i32>,
 }
 
 impl Page {
@@ -335,7 +357,7 @@ impl Page {
             .name("preferences-ui".into())
             .spawn(move || worker(worker_path, live, job_rx, reply_tx))?;
         let rows = Rc::new(VecModel::default());
-        let displayed = PortablePreferences::from(&*shared.read().unwrap());
+        let displayed = shared.read().unwrap().clone();
         let form = ui.global::<PreferencesUi>();
         form.set_fields(rows.clone().into());
         form.set_version(env!("CARGO_PKG_VERSION").into());
@@ -357,7 +379,8 @@ impl Page {
             pending: false,
             retention: None,
             displayed,
-            edits: HashSet::new(),
+            edits: BTreeMap::new(),
+            typing: None,
         })
     }
 
@@ -367,9 +390,8 @@ impl Page {
 
     pub fn open(&mut self, section: usize) {
         if self.section != section {
+            self.close();
             self.section = section;
-            self.retention = None;
-            self.form().set_confirm_retention(false);
             self.form().set_status("".into());
             let pref = self.shared.read().unwrap().clone();
             self.populate(&pref);
@@ -379,23 +401,70 @@ impl Page {
         }
     }
 
+    pub fn close(&mut self) {
+        if let Some(id) = self.typing {
+            self.commit(id);
+        }
+        self.cancel_retention();
+    }
+
     pub fn edit(&mut self, id: i32, value: SharedString) {
-        if self.pending {
+        if self.retention == Some(id) {
             return;
         }
+        let Some(&Spec(field, _, _, _, input)) = SPECS.iter().find(|spec| spec.0 as i32 == id)
+        else {
+            return;
+        };
         for (index, mut row) in self.rows.iter().enumerate() {
-            if row.id != id {
+            if row.id != id || row.value == value {
                 continue;
             }
-            row.choice = row
+            let now = Instant::now();
+            let due = if matches!(input, Input::Number | Input::Text | Input::Apps) {
+                self.typing = Some(id);
+                // A retention limit must be complete before it can be confirmed.
+                (!field.controls_retention()).then_some(now + INPUT_SETTLE)
+            } else {
+                Some(now)
+            };
+            let choice = row
                 .choices
                 .iter()
                 .position(|choice| choice == value)
-                .unwrap_or(0) as i32;
+                .unwrap_or(0);
+            self.edits.insert(
+                id,
+                Edit {
+                    change: Change {
+                        field,
+                        value: value.to_string(),
+                        choice,
+                    },
+                    due,
+                    approved: false,
+                    error: None,
+                },
+            );
+            row.choice = choice as i32;
             row.value = value;
             self.rows.set_row_data(index, row);
-            self.edits.insert(id);
+            self.form().set_status("".into());
             return;
+        }
+    }
+
+    pub fn commit(&mut self, id: i32) {
+        if self.typing == Some(id) {
+            self.typing = None;
+        }
+        if self.retention == Some(id) {
+            return;
+        }
+        if let Some(edit) = self.edits.get_mut(&id) {
+            edit.due = Some(Instant::now());
+        } else {
+            self.restore_row(id);
         }
     }
 
@@ -414,45 +483,17 @@ impl Page {
                 }
                 return;
             }
-            "save" if !self.pending => match self.draft() {
-                Ok(preferences) => {
-                    let old = self.shared.read().unwrap();
-                    let trims = preferences.history_entries < old.history_entries
-                        || preferences.history_mib < old.history_mib
-                        || preferences.retention_days < old.retention_days;
-                    drop(old);
-                    if trims {
-                        self.retention = Some((preferences, self.displayed));
-                        #[cfg(target_os = "macos")]
-                        if self.confirm(
-                            "保存新的保留上限？",
-                            "降低保留上限可能会清理旧记录。",
-                            "保存设置",
-                            "confirm-save",
-                            Some("cancel-save"),
-                        ) {
-                            return;
-                        }
-                        self.form().set_confirm_retention(true);
-                        return;
-                    }
-                    Job::Save(Box::new(preferences), self.displayed)
-                }
-                Err(error) => {
-                    self.form().set_status(error.to_string().into());
-                    return;
-                }
-            },
             "confirm-save" => {
-                self.form().set_confirm_retention(false);
-                let Some((pref, displayed)) = self.retention.take() else {
-                    return;
-                };
-                Job::Save(Box::new(pref), displayed)
+                if let Some(id) = self.finish_retention() {
+                    if let Some(edit) = self.edits.get_mut(&id) {
+                        edit.approved = true;
+                        edit.due = Some(Instant::now());
+                    }
+                }
+                return;
             }
             "cancel-save" => {
-                self.retention = None;
-                self.form().set_confirm_retention(false);
+                self.cancel_retention();
                 return;
             }
             "compact" => Job::History(HistoryAction::Compact),
@@ -467,6 +508,88 @@ impl Page {
             _ => return,
         };
         self.submit(job);
+    }
+
+    fn finish_retention(&mut self) -> Option<i32> {
+        let id = self.retention.take()?;
+        self.form().set_confirm_retention(false);
+        self.form().set_retention_field(-1);
+        Some(id)
+    }
+
+    fn cancel_retention(&mut self) {
+        if let Some(id) = self.finish_retention() {
+            self.edits.remove(&id);
+            self.restore_row(id);
+        }
+    }
+
+    fn ask_retention(&mut self, id: i32) {
+        self.retention = Some(id);
+        self.form().set_retention_field(id);
+        #[cfg(target_os = "macos")]
+        if self.confirm(
+            "降低历史保留上限？",
+            "降低保留上限可能会清理旧记录。",
+            "确认降低",
+            "confirm-save",
+            Some("cancel-save"),
+        ) {
+            return;
+        }
+        self.form().set_confirm_retention(true);
+    }
+
+    fn autosave(&mut self) {
+        if self.pending {
+            return;
+        }
+        let now = Instant::now();
+        let visible_storage = self.section == STORAGE
+            && platform::handle(self.ui.window()).is_ok_and(platform::visible);
+        let due: Vec<_> = self
+            .edits
+            .iter()
+            .filter(|(_, edit)| edit.due.is_some_and(|time| time <= now))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in due {
+            let edit = &self.edits[&id];
+            let current = self.shared.read().unwrap();
+            let next = edit.change.apply(&current);
+            let trimming = next
+                .as_ref()
+                .is_ok_and(|pref| trims_history(&current, pref));
+            let unchanged = next.as_ref().is_ok_and(|pref| pref == &*current);
+            drop(current);
+            if trimming && !edit.approved {
+                if !visible_storage {
+                    self.edits.remove(&id);
+                    self.restore_row(id);
+                    continue;
+                }
+                if self.retention.is_some() {
+                    continue;
+                }
+            }
+            let edit = self.edits.get_mut(&id).unwrap();
+            edit.due = None;
+            match next {
+                Err(error) => edit.error = Some(error.to_string()),
+                Ok(_) if unchanged => {
+                    self.edits.remove(&id);
+                    if self.typing != Some(id) {
+                        self.restore_row(id);
+                    }
+                }
+                Ok(_) if trimming && !edit.approved => self.ask_retention(id),
+                Ok(_) => {
+                    let job = Job::Save(edit.change.clone(), edit.approved);
+                    self.submit(job);
+                    return;
+                }
+            }
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -495,6 +618,10 @@ impl Page {
         !self.pending
     }
 
+    pub fn update_idle(&self) -> bool {
+        !self.pending && self.edits.values().all(|edit| edit.due.is_none())
+    }
+
     pub fn set_startup_from_tray(&mut self, enabled: bool) {
         self.submit(Job::Startup(enabled));
     }
@@ -504,10 +631,15 @@ impl Page {
     }
 
     fn submit(&mut self, job: Job) {
+        let status = if matches!(job, Job::Save(..)) {
+            "正在保存…"
+        } else {
+            "正在处理…"
+        };
         if !self.pending && self.jobs.send(job).is_ok() {
             self.pending = true;
             self.form().set_busy(true);
-            self.form().set_status("正在处理…".into());
+            self.form().set_status(status.into());
         }
     }
 
@@ -521,29 +653,42 @@ impl Page {
         let mut changed = false;
         while let Ok(reply) = self.replies.try_recv() {
             let status = match reply {
-                Reply::Saved(result) => match result {
-                    Ok(pref) => {
-                        let scroll_y = self.form().get_scroll_y();
-                        self.populate(&pref);
-                        self.form().set_scroll_y(scroll_y);
+                Reply::Saved(change, result) => match result {
+                    Ok(()) => {
+                        let id = change.field as i32;
+                        if self
+                            .edits
+                            .get(&id)
+                            .is_some_and(|edit| edit.change == change)
+                        {
+                            self.edits.remove(&id);
+                            if self.typing != Some(id) {
+                                self.restore_row(id);
+                            }
+                        }
                         changed = true;
                         self.stats_at = None;
-                        if pref.start_on_login && platform::startup_needs_approval() {
+                        if change.field == Login
+                            && change.value == "true"
+                            && platform::startup_needs_approval()
+                        {
                             "请在系统设置的登录项中允许 RookieClip".into()
                         } else {
                             "已保存".into()
                         }
                     }
-                    Err(error) => error,
+                    Err(error) => {
+                        let id = change.field as i32;
+                        if let Some(edit) =
+                            self.edits.get_mut(&id).filter(|edit| edit.change == change)
+                        {
+                            edit.error = Some(error.clone());
+                        }
+                        error
+                    }
                 },
                 Reply::Startup(result) => match result {
                     Ok(enabled) => {
-                        if let Some(index) = self.rows.iter().position(|row| row.id == Login as i32)
-                        {
-                            let mut row = self.rows.row_data(index).unwrap();
-                            row.value = enabled.to_string().into();
-                            self.rows.set_row_data(index, row);
-                        }
                         changed = true;
                         if enabled && platform::startup_needs_approval() {
                             "请在系统设置的登录项中允许 RookieClip"
@@ -558,14 +703,6 @@ impl Page {
                 },
                 Reply::Private(result) => match result {
                     Ok(enabled) => {
-                        if let Some(index) =
-                            self.rows.iter().position(|row| row.id == Private as i32)
-                        {
-                            let mut row = self.rows.row_data(index).unwrap();
-                            row.value = enabled.to_string().into();
-                            self.rows.set_row_data(index, row);
-                            self.edits.remove(&(Private as i32));
-                        }
                         changed = true;
                         if enabled {
                             "已开启隐身模式"
@@ -599,22 +736,30 @@ impl Page {
             let _ = self.jobs.send(Job::Usage);
             self.stats_at = Some(Instant::now());
         }
-        if !self.pending {
-            let pref = self.shared.read().unwrap().clone();
-            if PortablePreferences::from(&pref) != self.displayed {
-                let edits: Vec<_> = self
-                    .rows
-                    .iter()
-                    .filter(|row| self.edits.contains(&row.id))
-                    .map(|row| (row.id, row.value))
-                    .collect();
-                self.populate(&pref);
-                for (id, value) in edits {
-                    self.edit(id, value);
+        let updated = {
+            let pref = self.shared.read().unwrap();
+            (*pref != self.displayed).then(|| pref.clone())
+        };
+        if let Some(pref) = updated {
+            for row in self.rows.iter() {
+                if self.typing != Some(row.id) && !self.edits.contains_key(&row.id) {
+                    self.restore_row(row.id);
                 }
-                changed = true;
             }
+            changed |=
+                PortablePreferences::from(&pref) != PortablePreferences::from(&self.displayed);
+            self.displayed = pref;
         }
+        self.autosave();
+        let validation = SPECS
+            .iter()
+            .filter(|spec| spec.1 == self.section)
+            .find_map(|spec| {
+                let error = self.edits.get(&(spec.0 as i32))?.error.as_ref()?;
+                Some(format!("{} · {error}", spec.2))
+            })
+            .unwrap_or_default();
+        self.form().set_validation(validation.into());
         changed
     }
 
@@ -654,58 +799,32 @@ impl Page {
         let _ = self.jobs.send(Job::QuickSize(size));
     }
 
+    fn restore_row(&self, id: i32) {
+        let Some(spec) = SPECS.iter().find(|spec| spec.0 as i32 == id) else {
+            return;
+        };
+        let value = field_value(spec.0, &self.shared.read().unwrap());
+        for (index, mut row) in self.rows.iter().enumerate() {
+            if row.id == id && row.value.as_str() != value {
+                row.choice = row
+                    .choices
+                    .iter()
+                    .position(|choice| choice.as_str() == value)
+                    .unwrap_or(0) as i32;
+                row.value = value.into();
+                self.rows.set_row_data(index, row);
+                break;
+            }
+        }
+    }
+
     fn populate(&mut self, p: &Preferences) {
-        self.displayed = PortablePreferences::from(p);
-        self.edits.clear();
+        self.displayed = p.clone();
         let scales = || {
             UI_SCALE_OPTIONS
                 .iter()
                 .map(|value| format!("{value}%").into())
                 .collect::<Vec<SharedString>>()
-        };
-        let value = |field| match field {
-            Login => p.start_on_login.to_string(),
-            Hidden => p.start_hidden.to_string(),
-            CopyLatest => p.copy_latest_on_tray_open.to_string(),
-            TrayClick => TRAY_ACTIONS
-                .iter()
-                .find(|(_, action)| *action == p.tray_click_action)
-                .map_or(TRAY_ACTIONS[0].0, |(label, _)| *label)
-                .into(),
-            QuickClick => p.quick_click_to_copy.to_string(),
-            CloseAfterPaste => p.close_quick_after_paste.to_string(),
-            CloseVisibleOnHotkey => p.close_visible_quick_on_hotkey.to_string(),
-            Top => p.always_on_top.to_string(),
-            SaveImages => p.save_images.to_string(),
-            SaveFiles => p.save_files.to_string(),
-            SyncImages => p.sync_images.to_string(),
-            SyncFiles => p.sync_files.to_string(),
-            Mask => p.hide_sensitive.to_string(),
-            Local => p.keep_sensitive_local.to_string(),
-            Managers => p.ignore_password_managers.to_string(),
-            Duplicates => p.ignore_duplicates.to_string(),
-            Private => p.private_mode.to_string(),
-            Days => p.retention_days.to_string(),
-            Count => p.history_entries.to_string(),
-            Space => p.history_mib.to_string(),
-            ImageSize => p.image_mib.to_string(),
-            HistoryFileSize => p.file_history_mib.to_string(),
-            FileTransfer => p.file_sync_mib.to_string(),
-            Short => p.min_text_chars.to_string(),
-            Hotkey => platform::editable_hotkey(&p.hotkey),
-            Apps => p.ignored_apps.join(", "),
-            UiScale => format!("{}%", p.ui_scale_percent),
-            Appearance => match p.appearance {
-                ColorMode::Light => "浅色",
-                ColorMode::Dark => "深色",
-                ColorMode::System => "跟随系统",
-            }
-            .into(),
-            Accent => ACCENTS
-                .iter()
-                .find(|(_, color)| *color == p.accent_rgb)
-                .map_or("青绿", |(name, _)| name)
-                .to_string(),
         };
         self.rows.set_vec(
             SPECS
@@ -722,7 +841,11 @@ impl Page {
                             .collect(),
                         _ => Vec::new(),
                     };
-                    let value: SharedString = value(field).into();
+                    let value: SharedString = self
+                        .edits
+                        .get(&(field as i32))
+                        .map_or_else(|| field_value(field, p), |edit| edit.change.value.clone())
+                        .into();
                     let choice = options
                         .iter()
                         .position(|option| *option == value)
@@ -746,75 +869,125 @@ impl Page {
                 .collect::<Vec<_>>(),
         );
     }
+}
 
-    fn draft(&self) -> rookieclip_core::Result<Preferences> {
-        let mut p = self.shared.read().unwrap().clone();
-        for row in self.rows.iter() {
-            let value = row.value.trim();
-            let checked = value == "true";
-            let number = || {
-                value
-                    .parse::<u32>()
-                    .map_err(|_| io::Error::other(format!("{}需要填写整数", row.label)))
-            };
-            let Some(field) = SPECS.iter().find(|spec| spec.0 as i32 == row.id) else {
-                continue;
-            };
-            match field.0 {
-                Login => p.start_on_login = checked,
-                Hidden => p.start_hidden = checked,
-                CopyLatest => p.copy_latest_on_tray_open = checked,
-                TrayClick => {
-                    p.tray_click_action = TRAY_ACTIONS
-                        .get(row.choice as usize)
-                        .map_or(TrayClickAction::QuickPanel, |(_, action)| *action)
-                }
-                QuickClick => p.quick_click_to_copy = checked,
-                CloseAfterPaste => p.close_quick_after_paste = checked,
-                CloseVisibleOnHotkey => p.close_visible_quick_on_hotkey = checked,
-                Top => p.always_on_top = checked,
-                SaveImages => p.save_images = checked,
-                SaveFiles => p.save_files = checked,
-                SyncImages => p.sync_images = checked,
-                SyncFiles => p.sync_files = checked,
-                Mask => p.hide_sensitive = checked,
-                Local => p.keep_sensitive_local = checked,
-                Managers => p.ignore_password_managers = checked,
-                Duplicates => p.ignore_duplicates = checked,
-                Private => p.private_mode = checked,
-                Days => p.retention_days = number()?,
-                Count => p.history_entries = number()?,
-                Space => p.history_mib = number()?,
-                ImageSize => p.image_mib = number()?,
-                HistoryFileSize => p.file_history_mib = number()?,
-                FileTransfer => p.file_sync_mib = number()?,
-                Short => p.min_text_chars = number()?,
-                Hotkey => {
-                    super::parse_hotkey(value)
-                        .map_err(|_| io::Error::other(platform::HOTKEY_EXAMPLE))?;
-                    p.hotkey = value.into();
-                }
-                Apps => {
-                    p.ignored_apps = value
-                        .split([',', '，', ';', '；'])
-                        .map(str::to_owned)
-                        .collect()
-                }
-                UiScale => {
-                    p.ui_scale_percent = UI_SCALE_OPTIONS
-                        .get(row.choice as usize)
-                        .copied()
-                        .unwrap_or(DEFAULT_UI_SCALE)
-                }
-                Appearance => {
-                    p.appearance = match row.choice {
-                        1 => ColorMode::Dark,
-                        2 => ColorMode::System,
-                        _ => ColorMode::Light,
-                    };
-                }
-                Accent => p.accent_rgb = ACCENTS[row.choice as usize].1,
+fn field_value(field: Field, p: &Preferences) -> String {
+    match field {
+        Login => p.start_on_login.to_string(),
+        Hidden => p.start_hidden.to_string(),
+        CopyLatest => p.copy_latest_on_tray_open.to_string(),
+        TrayClick => TRAY_ACTIONS
+            .iter()
+            .find(|(_, action)| *action == p.tray_click_action)
+            .map_or(TRAY_ACTIONS[0].0, |(label, _)| *label)
+            .into(),
+        QuickClick => p.quick_click_to_copy.to_string(),
+        CloseAfterPaste => p.close_quick_after_paste.to_string(),
+        CloseVisibleOnHotkey => p.close_visible_quick_on_hotkey.to_string(),
+        Top => p.always_on_top.to_string(),
+        SaveImages => p.save_images.to_string(),
+        SaveFiles => p.save_files.to_string(),
+        SyncImages => p.sync_images.to_string(),
+        SyncFiles => p.sync_files.to_string(),
+        Mask => p.hide_sensitive.to_string(),
+        Local => p.keep_sensitive_local.to_string(),
+        Managers => p.ignore_password_managers.to_string(),
+        Duplicates => p.ignore_duplicates.to_string(),
+        Private => p.private_mode.to_string(),
+        Days => p.retention_days.to_string(),
+        Count => p.history_entries.to_string(),
+        Space => p.history_mib.to_string(),
+        ImageSize => p.image_mib.to_string(),
+        HistoryFileSize => p.file_history_mib.to_string(),
+        FileTransfer => p.file_sync_mib.to_string(),
+        Short => p.min_text_chars.to_string(),
+        Hotkey => platform::editable_hotkey(&p.hotkey),
+        Apps => p.ignored_apps.join(", "),
+        UiScale => format!("{}%", p.ui_scale_percent),
+        Appearance => match p.appearance {
+            ColorMode::Light => "浅色",
+            ColorMode::Dark => "深色",
+            ColorMode::System => "跟随系统",
+        }
+        .into(),
+        Accent => ACCENTS
+            .iter()
+            .find(|(_, color)| *color == p.accent_rgb)
+            .map_or("青绿", |(name, _)| name)
+            .to_string(),
+    }
+}
+
+fn trims_history(current: &Preferences, next: &Preferences) -> bool {
+    next.retention_days < current.retention_days
+        || next.history_entries < current.history_entries
+        || next.history_mib < current.history_mib
+}
+
+impl Change {
+    fn apply(&self, current: &Preferences) -> rookieclip_core::Result<Preferences> {
+        let mut p = current.clone();
+        let value = self.value.trim();
+        let checked = value == "true";
+        let number = || {
+            value
+                .parse::<u32>()
+                .map_err(|_| io::Error::other("请输入整数"))
+        };
+        match self.field {
+            Login => p.start_on_login = checked,
+            Hidden => p.start_hidden = checked,
+            CopyLatest => p.copy_latest_on_tray_open = checked,
+            TrayClick => {
+                p.tray_click_action = TRAY_ACTIONS
+                    .get(self.choice)
+                    .map_or(TrayClickAction::QuickPanel, |(_, action)| *action)
             }
+            QuickClick => p.quick_click_to_copy = checked,
+            CloseAfterPaste => p.close_quick_after_paste = checked,
+            CloseVisibleOnHotkey => p.close_visible_quick_on_hotkey = checked,
+            Top => p.always_on_top = checked,
+            SaveImages => p.save_images = checked,
+            SaveFiles => p.save_files = checked,
+            SyncImages => p.sync_images = checked,
+            SyncFiles => p.sync_files = checked,
+            Mask => p.hide_sensitive = checked,
+            Local => p.keep_sensitive_local = checked,
+            Managers => p.ignore_password_managers = checked,
+            Duplicates => p.ignore_duplicates = checked,
+            Private => p.private_mode = checked,
+            Days => p.retention_days = number()?,
+            Count => p.history_entries = number()?,
+            Space => p.history_mib = number()?,
+            ImageSize => p.image_mib = number()?,
+            HistoryFileSize => p.file_history_mib = number()?,
+            FileTransfer => p.file_sync_mib = number()?,
+            Short => p.min_text_chars = number()?,
+            Hotkey => {
+                super::parse_hotkey(value)
+                    .map_err(|_| io::Error::other(platform::HOTKEY_EXAMPLE))?;
+                p.hotkey = value.into();
+            }
+            Apps => {
+                p.ignored_apps = value
+                    .split([',', '，', ';', '；'])
+                    .map(str::to_owned)
+                    .collect()
+            }
+            UiScale => {
+                p.ui_scale_percent = UI_SCALE_OPTIONS
+                    .get(self.choice)
+                    .copied()
+                    .unwrap_or(DEFAULT_UI_SCALE)
+            }
+            Appearance => {
+                p.appearance = match self.choice {
+                    1 => ColorMode::Dark,
+                    2 => ColorMode::System,
+                    _ => ColorMode::Light,
+                };
+            }
+            Accent => p.accent_rgb = ACCENTS.get(self.choice).unwrap_or(&ACCENTS[0]).1,
         }
         p.validated()
     }
@@ -822,6 +995,18 @@ impl Page {
 
 impl Drop for Page {
     fn drop(&mut self) {
+        let current = self.shared.read().unwrap().clone();
+        for edit in self.edits.values() {
+            if edit
+                .change
+                .apply(&current)
+                .is_ok_and(|next| edit.approved || !trims_history(&current, &next))
+            {
+                let _ = self
+                    .jobs
+                    .send(Job::Save(edit.change.clone(), edit.approved));
+            }
+        }
         let _ = self.jobs.send(Job::Quit);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -844,17 +1029,19 @@ fn usage_label(used: f64, limit: u32, unit: &str, places: usize) -> (String, f32
 fn worker(path: PathBuf, live: SharedPreferences, jobs: Receiver<Job>, replies: Sender<Reply>) {
     for job in jobs {
         let reply = match job {
-            Job::Save(mut pref, displayed) => Reply::Saved(
-                save_preferences(&path, &live, |current| {
-                    if PortablePreferences::from(current) != displayed {
-                        return Err(io::Error::other("设置已从另一台设备更新，请重新保存").into());
+            Job::Save(change, approved) => {
+                let result = save_preferences(&path, &live, |current| {
+                    let pref = change.apply(current)?;
+                    if !approved && trims_history(current, &pref) {
+                        return Err(io::Error::other("需要确认降低历史保留上限").into());
                     }
-                    pref.quick_panel_size = current.quick_panel_size;
-                    Ok(*pref)
-                })
-                .map(Box::new)
-                .map_err(|error| error.to_string()),
-            ),
+                    Ok(pref)
+                });
+                Reply::Saved(
+                    change,
+                    result.map(|_| ()).map_err(|error| error.to_string()),
+                )
+            }
             Job::QuickSize(size) => {
                 if let Err(error) = save_preferences(&path, &live, |current| {
                     let mut pref = current.clone();

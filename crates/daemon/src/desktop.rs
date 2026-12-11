@@ -178,6 +178,10 @@ pub(super) fn run(
         let _ = sender.send(UiAction::PreferenceEdit(id, value));
     });
     let sender = tx.clone();
+    manager.global::<PreferencesUi>().on_commit(move |id| {
+        let _ = sender.send(UiAction::PreferenceCommit(id));
+    });
+    let sender = tx.clone();
     manager.global::<PreferencesUi>().on_action(move |name| {
         let _ = sender.send(UiAction::Preference(name));
     });
@@ -377,6 +381,7 @@ enum UiAction {
     Navigate(usize),
     Close(usize),
     PreferenceEdit(i32, SharedString),
+    PreferenceCommit(i32),
     Preference(SharedString),
     #[cfg(target_os = "macos")]
     DeleteHistory(usize, i64),
@@ -817,7 +822,7 @@ impl Desktop {
             && self.restoring.is_none()
             && self.quick_requested.is_none()
             && self.pending_delete.is_none()
-            && self.preferences.private_available()
+            && self.preferences.update_idle()
             && self.settings.update_idle()
     }
 
@@ -890,12 +895,7 @@ impl Desktop {
                     }
                 }
             }
-            workspace::Event::Exit => {
-                self.exit_requested = true;
-                #[cfg(windows)]
-                rookieclip_daemon::resident::request_exit();
-                let _ = slint::quit_event_loop();
-            }
+            workspace::Event::Exit => self.quit(),
         }
     }
 
@@ -907,13 +907,25 @@ impl Desktop {
                 self.preferences.set_startup_from_tray(!enabled);
             }
             workspace::TrayCommand::Private => self.preferences.toggle_private(),
-            workspace::TrayCommand::Exit => {
-                self.exit_requested = true;
-                #[cfg(windows)]
-                rookieclip_daemon::resident::request_exit();
-                let _ = slint::quit_event_loop();
+            workspace::TrayCommand::Exit => self.quit(),
+        }
+    }
+
+    fn quit(&mut self) {
+        while let Ok(event) = self.actions.try_recv() {
+            if matches!(
+                event,
+                UiAction::PreferenceEdit(..)
+                    | UiAction::PreferenceCommit(_)
+                    | UiAction::Preference(_)
+            ) {
+                self.action(event);
             }
         }
+        self.exit_requested = true;
+        #[cfg(windows)]
+        rookieclip_daemon::resident::request_exit();
+        let _ = slint::quit_event_loop();
     }
 
     fn action(&mut self, event: UiAction) {
@@ -941,9 +953,13 @@ impl Desktop {
             UiAction::Command(pane, name) => self.command(pane, &name),
             UiAction::Shortcut(pane, key, control) => self.shortcut(pane, key, control),
             UiAction::Navigate(section) => self.open_section(section),
-            UiAction::Close(HISTORY) => self.panes[HISTORY].view.hide(),
+            UiAction::Close(HISTORY) => {
+                self.preferences.close();
+                self.panes[HISTORY].view.hide();
+            }
             UiAction::Close(_) => self.dismiss(),
             UiAction::PreferenceEdit(id, value) => self.preferences.edit(id, value),
+            UiAction::PreferenceCommit(id) => self.preferences.commit(id),
             UiAction::Preference(name) => self.preferences.action(&name),
             #[cfg(target_os = "macos")]
             UiAction::DeleteHistory(pane, id) => self.manage(pane, HistoryAction::Delete(id)),

@@ -8,23 +8,24 @@ use std::process::{Child, Command};
 use std::thread;
 use std::time::Duration;
 
-use velopack::locator::{auto_locate_app_manifest, LocationContext, VelopackLocator};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::handoff::{self, Foreground, UpdateShell};
 use crate::windows_hint::Hint;
+use crate::windows_layout::{self as layout, LAUNCHER};
 use crate::windows_shell::{
     Event, Shell, TrayCommand, TrayEvent, HOST_ATTACH, HOST_EVENT, HOST_HOTKEY,
 };
 
-const APP_ID: &str = "RookieClip.Program";
 const HOST: &str = "RookieClipHost.exe";
 const HOST_WINDOW: &str = "ROOKIECLIP_RESIDENT_HWND";
 const HOST_DIRECTORY: &str = "ROOKIECLIP_RESIDENT_DIR";
 const ACTIVATE: &str = "resident-open";
 const APPLY: &str = "resident-apply";
 const EXIT: &str = "resident-exit";
+const LAYOUT_FALLBACK: &str = "ROOKIECLIP_LAYOUT_FALLBACK";
+const MIGRATOR: &str = "migrate-";
 const PAUSE: Duration = Duration::from_millis(25);
 pub const HOTKEY: usize = 1;
 pub const TRAY_OPEN: usize = 2;
@@ -111,10 +112,186 @@ pub fn active() -> bool {
     std::env::var_os(HOST_DIRECTORY).is_some()
 }
 
+pub fn manages_update_root(root: &Path) -> bool {
+    layout::is_managed(root)
+}
+
 pub fn start_if_installed(mode: &str, networked: bool) -> io::Result<bool> {
-    let Some(locator) = installed() else {
+    let Some(locator) = layout::installed() else {
         return Ok(false);
     };
+    let root = locator.get_root_dir();
+    if layout::is_managed(&root) {
+        let fixed = fixed_launcher(&root)?;
+        if std::env::current_exe()? == fixed {
+            run(root, mode.into(), networked)?;
+        } else {
+            spawn_resident(&fixed, &root, mode, networked)?;
+        }
+        return Ok(true);
+    }
+
+    if std::env::var_os(LAYOUT_FALLBACK).is_none() {
+        let directory = handoff::staging_dir(&root);
+        fs::create_dir_all(&directory)?;
+        let lock = instance_lock(&directory)?;
+        if !layout::try_lock(&lock)? {
+            publish(&directory.join(ACTIVATE), mode.as_bytes())?;
+            return Ok(true);
+        }
+        if start_migrator(&locator, mode, networked).is_ok() {
+            return Ok(true);
+        }
+    }
+    launch_legacy(&locator, mode, networked)?;
+    Ok(true)
+}
+
+pub fn needs_layout_migration() -> bool {
+    std::env::var_os(LAYOUT_FALLBACK).is_none()
+        && layout::installed().is_some_and(|locator| !layout::is_managed(&locator.get_root_dir()))
+}
+
+/// An old login shortcut may still run the retired resident. Converge on
+/// the migrated desktop before the retired copy starts any update checks.
+pub fn redirect_legacy_desktop(mode: &str, networked: bool) -> io::Result<bool> {
+    let Some(legacy) = layout::current_installation() else {
+        return Ok(false);
+    };
+    if legacy.get_is_portable() || layout::managed_desktop(&legacy.get_root_dir()).is_none() {
+        return Ok(false);
+    }
+    start_migrator(&legacy, mode, networked)?;
+    Ok(true)
+}
+
+/// Called after an upgraded desktop has passed its startup probe. The worker
+/// waits for the old desktop and resident to exit before moving the entry point.
+pub fn migrate_when_idle(networked: bool) -> io::Result<bool> {
+    let Some(locator) = layout::installed() else {
+        return Ok(false);
+    };
+    if layout::is_managed(&locator.get_root_dir()) {
+        return Ok(false);
+    }
+    start_migrator(&locator, "--panel", networked)?;
+    Ok(true)
+}
+
+fn start_migrator(
+    locator: &velopack::locator::VelopackLocator,
+    mode: &str,
+    networked: bool,
+) -> io::Result<()> {
+    let root = locator.get_root_dir();
+    let directory = handoff::staging_dir(&root);
+    fs::create_dir_all(&directory)?;
+    let pid = std::process::id();
+    let file = directory.join(format!("{MIGRATOR}{pid}.exe"));
+    fs::copy(locator.get_main_exe_path(), &file)?;
+    let mut command = handoff::background(file.as_os_str());
+    command
+        .args(["--migrate-layout"])
+        .arg(root)
+        .arg(pid.to_string())
+        .arg(mode);
+    if networked {
+        command.arg("--sync");
+    }
+    command.spawn()?;
+    Ok(())
+}
+
+pub fn migrate_layout(
+    root: PathBuf,
+    parent: u32,
+    mode: OsString,
+    networked: bool,
+) -> io::Result<()> {
+    let directory = handoff::staging_dir(&root);
+    if !layout::profile_supports_updates()
+        || std::env::current_exe()? != directory.join(format!("{MIGRATOR}{parent}.exe"))
+    {
+        return Err(io::Error::other("invalid migration worker location"));
+    }
+    std::env::set_current_dir(&directory)?;
+    let legacy = layout::locator(&root)?;
+    if legacy.get_is_portable() {
+        return Err(io::Error::other("a portable directory cannot be migrated"));
+    }
+    let migration_lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(directory.join("migration.lock"))?;
+    if !layout::try_lock(&migration_lock)? {
+        return Ok(());
+    }
+    let mode = mode.to_str().unwrap_or("--popup");
+    let result = (|| {
+        handoff::wait_for_migration_parent(parent)?;
+        let lock = instance_lock(&directory)?;
+        if !layout::try_lock(&lock)? {
+            publish(&directory.join(EXIT), b"exit")?;
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                if layout::try_lock(&lock)? {
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err(io::Error::other("the previous resident is still running"));
+                }
+                thread::sleep(PAUSE);
+            }
+        }
+        let existing = layout::managed_desktop(&root).is_some();
+        let desktop = layout::migrate(&legacy)?;
+        let launched = spawn_resident(&fixed_launcher(&desktop)?, &desktop, mode, networked);
+        if launched.is_err() && !existing {
+            layout::clear_migration_marker(&desktop)?;
+        }
+        launched
+    })();
+    if let Err(error) = result {
+        let _ = fs::write(directory.join("migration-error.txt"), error.to_string());
+        launch_legacy(&legacy, mode, networked)?;
+    }
+    Ok(())
+}
+
+fn fixed_launcher(root: &Path) -> io::Result<PathBuf> {
+    root.parent()
+        .map(|outer| outer.join(LAUNCHER))
+        .ok_or_else(|| io::Error::other("missing fixed launcher directory"))
+}
+
+fn spawn_resident(host: &Path, root: &Path, mode: &str, networked: bool) -> io::Result<()> {
+    let mut command = resident_command(host, root, mode, networked);
+    command.env_remove(LAYOUT_FALLBACK).spawn()?;
+    Ok(())
+}
+
+fn resident_command(host: &Path, root: &Path, mode: &str, networked: bool) -> Command {
+    let mut command = handoff::background(host.as_os_str());
+    command
+        .arg("--resident")
+        .arg(root)
+        .arg(mode)
+        .env_remove(HOST_DIRECTORY)
+        .env_remove(HOST_WINDOW)
+        .env_remove("ROOKIECLIP_UPDATE_HANDOFF");
+    if networked {
+        command.arg("--sync");
+    }
+    command
+}
+
+fn launch_legacy(
+    locator: &velopack::locator::VelopackLocator,
+    mode: &str,
+    networked: bool,
+) -> io::Result<()> {
     let root = locator.get_root_dir();
     let directory = handoff::staging_dir(&root);
     fs::create_dir_all(&directory)?;
@@ -129,17 +306,18 @@ pub fn start_if_installed(mode: &str, networked: bool) -> io::Result<bool> {
             }
         }
     }
-    let mut command = handoff::background(host.as_os_str());
-    command.arg("--resident").arg(root).arg(mode);
-    if networked {
-        command.arg("--sync");
-    }
-    command.spawn()?;
-    Ok(true)
+    resident_command(&host, &root, mode, networked)
+        .env(LAYOUT_FALLBACK, "1")
+        .spawn()?;
+    Ok(())
 }
 
 pub fn startup_command(mode: &str) -> Option<String> {
-    let root = installed()?.get_root_dir();
+    let root = layout::installed()?.get_root_dir();
+    if layout::is_managed(&root) {
+        let fixed = fixed_launcher(&root).ok()?;
+        return Some(format!(r#""{}" {mode}"#, fixed.display()));
+    }
     let host = handoff::staging_dir(&root).join(HOST);
     host.is_file().then(|| {
         format!(
@@ -148,21 +326,6 @@ pub fn startup_command(mode: &str) -> Option<String> {
             root.display()
         )
     })
-}
-
-fn installed() -> Option<VelopackLocator> {
-    let isolated = std::env::var_os("ROOKIECLIP_DB_PATH").is_some_and(|path| !path.is_empty());
-    let fixture = cfg!(debug_assertions) && option_env!("ROOKIECLIP_UPDATE_FIXTURE").is_some();
-    if isolated != fixture {
-        return None;
-    }
-    let locator = auto_locate_app_manifest(LocationContext::FromCurrentExe).ok()?;
-    let id = if fixture {
-        "RookieClip.UpdateFixture"
-    } else {
-        APP_ID
-    };
-    (locator.get_manifest().id == id && !locator.get_is_portable()).then_some(locator)
 }
 
 pub(crate) fn submit_update(directory: &Path) -> io::Result<()> {
@@ -188,7 +351,7 @@ pub fn request_exit() {
 }
 
 pub fn stop_before_uninstall() {
-    if let Some(locator) = installed() {
+    if let Some(locator) = layout::installed() {
         let directory = handoff::staging_dir(&locator.get_root_dir());
         if let Ok(lock) = instance_lock(&directory) {
             match lock.try_lock() {
@@ -205,7 +368,13 @@ pub fn stop_before_uninstall() {
                 Err(TryLockError::Error(_)) => return,
             }
             remove_startup_entry(&directory.join(HOST));
-            let _ = fs::remove_file(directory.join(HOST));
+            if layout::is_managed(&locator.get_root_dir()) {
+                if let Ok(fixed) = fixed_launcher(&locator.get_root_dir()) {
+                    remove_startup_entry(&fixed);
+                }
+            } else {
+                let _ = fs::remove_file(directory.join(HOST));
+            }
         }
     }
 }
@@ -233,7 +402,11 @@ fn remove_startup_entry(host: &Path) {
     if status.is_ok() {
         command.truncate(bytes as usize / size_of::<u16>());
         let command = String::from_utf16_lossy(&command);
-        if command.starts_with(&format!(r#""{}" --resident "#, host.display())) {
+        let quoted = format!(r#""{}""#, host.display());
+        if command
+            .strip_prefix(&quoted)
+            .is_some_and(|args| args.starts_with(' '))
+        {
             let _ = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key, name) };
         }
     }
@@ -268,14 +441,33 @@ fn consume(path: &Path) -> Option<String> {
 
 pub fn run(root: PathBuf, mode: OsString, networked: bool) -> io::Result<()> {
     let directory = handoff::staging_dir(&root);
-    if std::env::current_exe()? != directory.join(HOST) {
-        return Err(io::Error::other("invalid resident host location"));
+    let exe = std::env::current_exe()?;
+    if layout::is_managed(&root) {
+        let fixed = fixed_launcher(&root)?;
+        let legacy_launcher = fixed.with_file_name("current").join(LAUNCHER);
+        if exe != fixed && exe != legacy_launcher {
+            return Err(io::Error::other("invalid managed resident location"));
+        }
+    } else {
+        if exe != directory.join(HOST) {
+            return Err(io::Error::other("invalid resident host location"));
+        }
+        if let Some(desktop) = layout::managed_desktop(&root) {
+            return spawn_resident(
+                &fixed_launcher(&desktop)?,
+                &desktop,
+                mode.to_str().unwrap_or("--popup"),
+                networked,
+            );
+        }
     }
     let mode = match mode.to_str() {
         Some("--ui") => "--ui",
         Some("--panel") => "--panel",
         _ => "--popup",
     };
+    fs::create_dir_all(&directory)?;
+    std::env::set_current_dir(&directory)?;
     let lock = instance_lock(&directory)?;
     match lock.try_lock() {
         Ok(()) => {}
@@ -515,6 +707,7 @@ impl UpdateShell for Resident {
 
     fn configure_child(&self, command: &mut Command) {
         command
+            .current_dir(&self.directory)
             .env(HOST_DIRECTORY, &self.directory)
             .env(HOST_WINDOW, (self.shell.handle().0 as usize).to_string());
     }

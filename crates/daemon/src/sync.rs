@@ -34,6 +34,18 @@ pub(super) fn describe(error: &rookieclip_core::Error) -> String {
             tracing::warn!(%error, "could not read Tailscale status");
             "无法读取 Tailscale 状态。请确认 Tailscale 正在运行并已登录，再刷新设备。".into()
         }
+        #[cfg(target_os = "macos")]
+        rookieclip_core::Error::MacIdentityAuthorizationRequired => {
+            "请授权 RookieClip Identity Host 访问钥匙串，并选择「始终允许」。".into()
+        }
+        #[cfg(target_os = "macos")]
+        rookieclip_core::Error::MacIdentityHostUnavailable => {
+            "身份助手未能启动。请重新打开 RookieClip，再试一次。".into()
+        }
+        #[cfg(target_os = "macos")]
+        rookieclip_core::Error::MacIdentityKeyUnavailable(_) => {
+            "无法读取这台 Mac 原有的设备身份。配对记录已保留。".into()
+        }
         _ => error.to_string(),
     }
 }
@@ -154,11 +166,26 @@ fn bind(address: Ipv4Addr, port: u16) -> Result<TcpListener> {
 #[derive(Clone, Default)]
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(super) enum State {
+    #[cfg(target_os = "macos")]
+    IdentityAuthorization,
     #[default]
     Off,
     Starting,
     Running(SocketAddr, Arc<Mutex<Activity>>),
     Failed(String),
+}
+
+impl State {
+    pub fn failed(error: &rookieclip_core::Error) -> Self {
+        #[cfg(target_os = "macos")]
+        if matches!(
+            error,
+            rookieclip_core::Error::MacIdentityAuthorizationRequired
+        ) {
+            return Self::IdentityAuthorization;
+        }
+        Self::Failed(describe(error))
+    }
 }
 
 #[derive(Clone, Default)]

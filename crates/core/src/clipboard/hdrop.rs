@@ -68,12 +68,17 @@ mod tests {
         let drop = FileDrop::new(vec![
             PathBuf::from(r"C:\cache\中文 📄.txt"),
             PathBuf::from(r"C:\cache\文件夹"),
+            PathBuf::from(r"\\server\share\大文件.iso"),
+            PathBuf::from(r"\\?\UNC\server\share\路径\大文件.zip"),
         ])
         .unwrap();
         let bytes = encode(&drop);
         assert_eq!(decode(&bytes), Some(drop));
         assert!(decode(&bytes[..bytes.len() - 2]).is_none());
         assert!(FileDrop::new(vec![PathBuf::from(r"C:\doc\..\file.txt")]).is_none());
+        assert!(FileDrop::new(vec![PathBuf::from(r"\\server\share\..\file.txt")]).is_none());
+        assert!(FileDrop::new(vec![PathBuf::from(r"\\server\share\file.txt:stream")]).is_none());
+        assert!(FileDrop::new(vec![PathBuf::from(r"\\.\PhysicalDrive0")]).is_none());
     }
 
     #[test]

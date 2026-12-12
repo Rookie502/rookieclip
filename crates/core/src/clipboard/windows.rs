@@ -20,8 +20,8 @@ pub fn sequence() -> u32 {
     reader::sequence()
 }
 
-pub(super) fn permits_remote_write(source: &[u8; 32], eligible_copy: bool) -> bool {
-    reader::permits_remote_write(source, eligible_copy)
+pub(super) fn permits_remote_write(source: &[u8; 32]) -> bool {
+    reader::permits_remote_write(source)
 }
 
 pub(super) fn write(
@@ -113,7 +113,6 @@ pub fn watch_with_ready<T>(
                 };
                 let capture = Capture {
                     state,
-                    sequence: before,
                     content,
                     application,
                 };

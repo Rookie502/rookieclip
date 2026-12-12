@@ -9,7 +9,7 @@ param(
     [string] $Platform = 'Windows',
     [ValidatePattern('^[0-9]{3,4}x[0-9]{3,4}$')]
     [string] $Size,
-    [ValidateSet('mixed','empty','many','missing','offline','near-limit','unlimited','long')]
+    [ValidateSet('mixed','empty','many','missing','offline','near-limit','unlimited','long','identity-authorization')]
     [string] $Scenario = 'mixed',
     [string] $Viewer,
     [switch] $Live,
@@ -69,7 +69,19 @@ if ($Scenario -eq 'long') {
 $data = @{'preview-dark'=($Theme -eq 'dark');'preview-macos'=$macos;clips=$clips}
 if ($Page -ne 'quick') {
     $data['preview-page'] = $sections[$Page]
+    $data['identity-authorization'] = ($Scenario -eq 'identity-authorization' -and $Page -eq 'sync')
+    if ($Page -eq 'about') {
+        $data['preview-can-check-update'] = ($Scenario -ne 'empty')
+        $data['preview-has-updater'] = ($Scenario -ne 'empty')
+        if ($Scenario -eq 'empty') {
+            $data['preview-update-status'] = '请使用支持自动更新的安装版。'
+        } elseif ($Scenario -eq 'long') {
+            $data['preview-can-check-update'] = $false
+            $data['preview-update-status'] = '新版已就绪。关闭 RookieClip 的窗口后，会在空闲时升级。'
+        }
+    }
     $data.fields = @(switch ($Page) {
+        'about' { Field '自动检查间隔' '可输入 60–10080 分钟' 3 '360' }
         'general' {
             $statusIcon = if ($macos) { '菜单栏' } else { '托盘' }
             $hotkey = if ($macos) { 'Option+V' } else { 'Alt+V' }
@@ -107,7 +119,7 @@ if ($Page -ne 'quick') {
             Field '隐身模式' '暂停保存、发送以及接收写回' 0 'false'
         }
     })
-    $firstField = @{general=0;storage=9;privacy=19}[$Page]
+    $firstField = @{general=0;storage=9;privacy=19;about=29}[$Page]
     for ($index = 0; $index -lt $data.fields.Count; $index++) {
         $data.fields[$index].id = $firstField + $index
     }
@@ -131,6 +143,7 @@ if ($Page -ne 'quick') {
         $data['count-usage'] = 0
     }
     if ($Scenario -eq 'empty') {
+        if ($Page -eq 'sync') { $data.devices = @() }
         $data.capacity = '0 MiB / 512 MiB'
         $data.usage = 0
         $data.count = '0 / 200 条'

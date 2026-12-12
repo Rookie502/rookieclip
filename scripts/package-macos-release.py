@@ -102,6 +102,8 @@ def main():
             "python3", str(REPO / "scripts/package-macos.py"), "--target", args.target, "--installer",
             "--sparkle-framework", str(framework), "--update-feed-url", feed_url,
             "--update-public-key", public_key(seed), "--build-number", build_number,
+            "--identity-host",
+            env=dict(os.environ, **{SEED_NAME: seed}),
         ))
         bundle = archive.with_suffix(".app.zip")
         signature = run(str(signer), "--ed-key-file", "-", "-p", str(bundle), input_text=seed + "\n")

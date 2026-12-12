@@ -27,6 +27,9 @@ export global PreferencesUi {
     in property <bool> count-limited;
     in property <string> physical-size;
     in property <string> version;
+    in property <bool> can-check-update;
+    in property <bool> has-updater;
+    in property <string> update-status;
     in property <string> platform-name: "Windows";
     in property <string> data-path;
     in property <bool> native-dialogs;
@@ -36,6 +39,7 @@ export global PreferencesUi {
     callback edit(int, string);
     callback commit(int);
     callback action(string);
+    callback check-update();
 }
 
 component MacChoice inherits ContextMenuArea {
@@ -178,6 +182,46 @@ component PreferenceRow inherits VerticalLayout {
     Rule {}
 }
 
+component UpdateIntervalEditor inherits VerticalLayout {
+    in property <SettingRow> field;
+    spacing: Theme.unit;
+    HorizontalLayout {
+        spacing: 2 * Theme.unit;
+        Text { text: root.field.label; color: Theme.ink; font-size: Theme.body; vertical-alignment: center; }
+        LineEdit {
+            width: 76px * Theme.scale;
+            accessible-label: root.field.label;
+            text: root.field.value;
+            edited(value) => { PreferencesUi.edit(root.field.id, value); }
+            accepted(_) => { PreferencesUi.commit(root.field.id); }
+            changed has-focus => { if (!self.has-focus) { PreferencesUi.commit(root.field.id); } }
+        }
+        Note { text: "分钟"; vertical-alignment: center; }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    HorizontalLayout {
+        spacing: Theme.unit;
+        for preset in [
+            { label: "1 小时", minutes: "60" },
+            { label: "3 小时", minutes: "180" },
+            { label: "6 小时", minutes: "360" },
+            { label: "24 小时", minutes: "1440" },
+        ] : ActionButton {
+            label: preset.label;
+            selected: root.field.value == preset.minutes;
+            activated => {
+                PreferencesUi.edit(root.field.id, preset.minutes);
+                PreferencesUi.commit(root.field.id);
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note {
+        text: PreferencesUi.validation == "" ? root.field.description : PreferencesUi.validation;
+        color: PreferencesUi.validation == "" ? Theme.muted : Theme.warning;
+    }
+}
+
 export component PreferencesBody inherits Rectangle {
     in property <int> section;
     private property <[string]> titles: ["", "", "常规", "储存", "隐私", "关于"];
@@ -281,7 +325,7 @@ export component PreferencesBody inherits Rectangle {
                         padding-bottom: Theme.unit;
                         SectionTitle { text: root.group(field.id); font-size: Theme.body; }
                     }
-                    PreferenceRow { field: field; }
+                    if field.editor != 3 : PreferenceRow { field: field; }
                 }
                 if root.section == 5 : VerticalLayout {
                     spacing: 4 * Theme.unit;
@@ -309,6 +353,20 @@ export component PreferencesBody inherits Rectangle {
                                 }
                             }
                             Note { text: "本地优先的跨设备剪贴板。历史和接收文件保存在本机。"; }
+                            HorizontalLayout {
+                                ActionButton {
+                                    label: "检查更新";
+                                    enabled: PreferencesUi.can-check-update;
+                                    activated => { PreferencesUi.check-update(); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            if PreferencesUi.update-status != "" : Note { text: PreferencesUi.update-status; }
+                            for field in PreferencesUi.fields : VerticalLayout {
+                                if PreferencesUi.has-updater && field.editor == 3 : UpdateIntervalEditor {
+                                    field: field;
+                                }
+                            }
                         }
                     }
                     VerticalLayout {

@@ -125,6 +125,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         (None, None, None) if command.is_none() => capture(false)?,
         (Some("--sync"), None, None) => capture(true)?,
+        #[cfg(target_os = "macos")]
+        (Some("--authorize-sync-identity"), None, None) => {
+            rookieclip_core::transport::authorize_identity(&History::open(&history_path()?)?)?;
+        }
+        #[cfg(target_os = "macos")]
+        (Some("--check-sync-identity"), None, None) => {
+            rookieclip_core::transport::check_hosted_identity(&History::open(&history_path()?)?)?;
+            println!("RookieClip Identity Host can use the existing TLS identity.");
+        }
         #[cfg(any(windows, target_os = "macos"))]
         (Some("--ui" | "--panel" | "--popup"), mode, None)
             if mode.is_none() || mode.as_deref() == Some(std::ffi::OsStr::new("--sync")) =>
@@ -166,6 +175,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         (Some("--help" | "-h"), None, None) => {
             println!("Usage: rookieclip-daemon [--history | --entries | --search <keyword> | --diagnose | --version]");
             println!("Tailscale: --devices, --pair-host <IPv4>, --pair-join <IPv4>, --sync");
+            #[cfg(target_os = "macos")]
+            println!("macOS installed app: --authorize-sync-identity | --check-sync-identity");
             #[cfg(any(windows, target_os = "macos"))]
             println!("Desktop: --popup [--sync] opens the quick panel, --ui [--sync] opens history, --panel [--sync] starts in the tray or menu bar.");
             println!(
@@ -289,7 +300,7 @@ fn capture_session(
             }
             Err(error) if desktop.is_some() => {
                 tracing::warn!(%error, "clipboard capture will continue without synchronization");
-                set_state(sync::State::Failed(sync::describe(&error)));
+                set_state(sync::State::failed(&error));
             }
             Err(error) => return Err(error),
         }
@@ -364,7 +375,7 @@ fn capture_session(
                         }
                         Err(error) => {
                             let message = sync::describe(&error);
-                            set_state(sync::State::Failed(message.clone()));
+                            set_state(sync::State::failed(&error));
                             Err(message)
                         }
                     }
@@ -402,6 +413,7 @@ fn capture_session(
                         last_local_hash = None;
                         continue;
                     };
+                    #[cfg(target_os = "macos")]
                     if admission.replaceable {
                         control.allow_replace_file_copy(&capture);
                     }
@@ -511,6 +523,7 @@ fn capture_session(
 struct LocalFileAdmission {
     save: bool,
     send: bool,
+    #[cfg(target_os = "macos")]
     replaceable: bool,
 }
 
@@ -538,6 +551,7 @@ fn local_file_admission(
         send,
         // Keep folder selections protected. The transfer worker checks
         // their contents separately from the root files.
+        #[cfg(target_os = "macos")]
         replaceable: !sizes.has_directories && (!pref.sync_files || send),
     })
 }
@@ -624,13 +638,17 @@ mod tests {
             };
             let exact = FileDrop::new(vec![file("at-limit.bin", MIB)?]).unwrap();
             let admission = local_file_admission(&prefs, &exact).unwrap();
-            assert!(admission.save && admission.send && admission.replaceable);
+            assert!(admission.save && admission.send);
+            #[cfg(target_os = "macos")]
+            assert!(admission.replaceable);
             let oversized = FileDrop::new(vec![file("over-limit.bin", MIB + 1)?]).unwrap();
             assert!(local_file_admission(&prefs, &oversized).is_none());
             let batch =
                 FileDrop::new(vec![exact.paths()[0].clone(), file("extra.bin", 1)?]).unwrap();
             let admission = local_file_admission(&prefs, &batch).unwrap();
-            assert!(admission.save && !admission.send && !admission.replaceable);
+            assert!(admission.save && !admission.send);
+            #[cfg(target_os = "macos")]
+            assert!(!admission.replaceable);
             Ok(())
         })();
         fs::remove_dir_all(root)?;

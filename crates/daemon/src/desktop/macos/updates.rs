@@ -1,9 +1,14 @@
 use std::ffi::c_void;
 use std::ptr::NonNull;
 
+use crate::update_activity::UpdateStatus;
+
 unsafe extern "C" {
     fn rc_macos_update_start() -> *mut c_void;
     fn rc_macos_update_ready(context: *mut c_void) -> bool;
+    fn rc_macos_update_status(context: *mut c_void) -> u32;
+    fn rc_macos_update_check_now(context: *mut c_void);
+    fn rc_macos_update_interval(context: *mut c_void, minutes: u32);
     fn rc_macos_update_installing(context: *mut c_void) -> bool;
     fn rc_macos_update_install(context: *mut c_void, networked: bool) -> bool;
     fn rc_macos_update_relaunch_mode() -> u32;
@@ -13,15 +18,36 @@ unsafe extern "C" {
 pub(in crate::desktop) struct Updater(NonNull<c_void>);
 
 impl Updater {
-    pub(in crate::desktop) fn start() -> Option<Self> {
+    pub(in crate::desktop) fn start(minutes: u32) -> Option<Self> {
         if isolated_profile() {
             return None;
         }
-        NonNull::new(unsafe { rc_macos_update_start() }).map(Self)
+        let updater = Self(NonNull::new(unsafe { rc_macos_update_start() })?);
+        updater.set_interval(minutes);
+        Some(updater)
     }
 
     pub(in crate::desktop) fn ready(&self) -> bool {
         unsafe { rc_macos_update_ready(self.0.as_ptr()) }
+    }
+
+    pub(in crate::desktop) fn status(&self) -> UpdateStatus {
+        match unsafe { rc_macos_update_status(self.0.as_ptr()) } {
+            0 => UpdateStatus::Idle,
+            1 => UpdateStatus::Checking,
+            2 => UpdateStatus::Downloading,
+            3 => UpdateStatus::Latest,
+            4 => UpdateStatus::Ready,
+            _ => UpdateStatus::Failed,
+        }
+    }
+
+    pub(in crate::desktop) fn check_now(&self) {
+        unsafe { rc_macos_update_check_now(self.0.as_ptr()) }
+    }
+
+    pub(in crate::desktop) fn set_interval(&self, minutes: u32) {
+        unsafe { rc_macos_update_interval(self.0.as_ptr(), minutes) };
     }
 
     pub(in crate::desktop) fn installing(&self) -> bool {

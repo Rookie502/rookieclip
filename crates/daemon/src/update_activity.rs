@@ -107,3 +107,40 @@ mod tests {
         assert!(quiet.elapsed(Some(9), at(10)));
     }
 }
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UpdateStatus {
+    Unavailable,
+    #[cfg(target_os = "macos")]
+    Idle,
+    Checking,
+    Downloading,
+    Latest,
+    Ready,
+    Failed,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl UpdateStatus {
+    pub(crate) fn can_check(self) -> bool {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Idle => true,
+            Self::Latest | Self::Failed => true,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Unavailable => "请使用支持自动更新的安装版。",
+            #[cfg(target_os = "macos")]
+            Self::Idle => "",
+            Self::Checking => "正在检查更新…",
+            Self::Downloading => "正在下载新版…",
+            Self::Latest => "当前已是最新版本。",
+            Self::Ready => "新版已就绪。关闭 RookieClip 的窗口后，会在空闲时升级。",
+            Self::Failed => "暂时无法完成更新，请稍后重试。",
+        }
+    }
+}

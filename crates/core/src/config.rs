@@ -30,6 +30,8 @@ pub const MIB: u64 = 1024 * 1024;
 pub const MAX_FILE_MIB: u32 = 2048;
 pub const UI_SCALE_OPTIONS: [u32; 5] = [80, 90, 100, 110, 125];
 pub const DEFAULT_UI_SCALE: u32 = 90;
+pub const UPDATE_INTERVAL_RANGE: std::ops::RangeInclusive<u32> = 60..=10_080;
+pub const DEFAULT_UPDATE_INTERVAL_MINUTES: u32 = 360;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Appearance {
@@ -67,6 +69,7 @@ pub struct Preferences {
     pub accent_rgb: u32,
     pub ui_scale_percent: u32,
     pub quick_panel_size: Option<(i32, i32)>,
+    pub update_check_minutes: u32,
     pub retention_days: u32,
     pub history_entries: u32,
     pub history_mib: u32,
@@ -107,6 +110,7 @@ impl Default for Preferences {
             accent_rgb: 0x0d6968,
             ui_scale_percent: DEFAULT_UI_SCALE,
             quick_panel_size: None,
+            update_check_minutes: DEFAULT_UPDATE_INTERVAL_MINUTES,
             retention_days: 30,
             history_entries: defaults.max_history_entries,
             history_mib: (defaults.max_history_bytes / MIB) as u32,
@@ -180,6 +184,9 @@ impl PortablePreferences {
 
 impl Preferences {
     pub fn validated(mut self) -> crate::Result<Self> {
+        if !UPDATE_INTERVAL_RANGE.contains(&self.update_check_minutes) {
+            return Err(std::io::Error::other("请输入 60–10080 之间的分钟数").into());
+        }
         if !(1..=3650).contains(&self.retention_days)
             || !(1..=50_000).contains(&self.history_entries)
             || !(1..=16_384).contains(&self.history_mib)
@@ -374,6 +381,26 @@ mod tests {
         assert_eq!(settings.max_history_bytes, 512 * 1024 * 1024);
         assert_eq!(settings.retention.as_secs(), 30 * 24 * 60 * 60);
         assert_eq!(settings.max_image_bytes, 20 * 1024 * 1024);
+    }
+
+    #[test]
+    fn update_interval_defaults_for_older_profiles_and_validates_minutes() {
+        let old: Preferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.update_check_minutes, 360);
+        for minutes in [60, 95, 10_080] {
+            let pref = Preferences {
+                update_check_minutes: minutes,
+                ..old.clone()
+            };
+            assert_eq!(pref.validated().unwrap().update_check_minutes, minutes);
+        }
+        for minutes in [0, 59, 10_081] {
+            let pref = Preferences {
+                update_check_minutes: minutes,
+                ..old.clone()
+            };
+            assert!(pref.validated().is_err());
+        }
     }
 
     #[test]

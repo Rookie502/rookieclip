@@ -5,6 +5,8 @@
 mod dpapi;
 mod files;
 #[cfg(target_os = "macos")]
+pub mod identity_host;
+#[cfg(target_os = "macos")]
 mod keychain;
 mod settings;
 mod tls;
@@ -27,7 +29,7 @@ use crate::{Error, Result};
 
 pub use files::FileCache;
 #[cfg(target_os = "macos")]
-pub use keychain::load_identity;
+pub use keychain::{authorize_identity, check_hosted_identity, load_identity};
 pub use settings::{pull_settings, push_settings, SettingsReply, SettingsRequest};
 pub use tls::Identity;
 use tls::Protocol;

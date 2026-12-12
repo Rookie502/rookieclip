@@ -3839,10 +3839,11 @@ dependencies = [
 
 [[package]]
 name = "rookieclip-core"
-version = "0.1.0-beta.10"
+version = "0.1.0-beta.11"
 dependencies = [
  "cc",
  "image",
+ "libc",
  "rcgen",
  "ring",
  "rusqlite",
@@ -3858,7 +3859,7 @@ dependencies = [
 
 [[package]]
 name = "rookieclip-daemon"
-version = "0.1.0-beta.10"
+version = "0.1.0-beta.11"
 dependencies = [
  "cc",
  "embed-resource",
@@ -3870,6 +3871,7 @@ dependencies = [
  "slint-build",
  "tracing",
  "tracing-subscriber",
+ "ureq",
  "velopack",
  "windows",
 ]

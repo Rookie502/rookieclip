@@ -23,6 +23,10 @@ export component PreviewManager inherits ManagerWindow {
     in property <string> pairing-target;
     in property <string> pairing-value;
     in property <string> settings-status;
+    in property <string> preview-update-status;
+    in property <bool> preview-can-check-update: true;
+    in property <bool> preview-has-updater: true;
+    in property <bool> identity-authorization;
     in property <string> preview-path: "C:/Users/Preview/AppData/Local/RookieClip";
     in property <string> capacity: "236 MiB / 256 MiB";
     in property <float> usage: 0.92;
@@ -38,8 +42,13 @@ export component PreviewManager inherits ManagerWindow {
     changed devices => {
         SyncUi.devices = root.devices;
         root.show-devices();
+        root.show-sync-status();
     }
+    changed identity-authorization => { root.show-sync-status(); }
     changed settings-status => { SyncUi.settings-status = root.settings-status; }
+    changed preview-update-status => { PreferencesUi.update-status = root.preview-update-status; }
+    changed preview-can-check-update => { PreferencesUi.can-check-update = root.preview-can-check-update; }
+    changed preview-has-updater => { PreferencesUi.has-updater = root.preview-has-updater; }
     changed preview-path => { PreferencesUi.data-path = root.preview-path; }
     changed capacity => { PreferencesUi.content-value = root.capacity; }
     changed usage => { PreferencesUi.content-fraction = root.usage; }
@@ -64,6 +73,14 @@ export component PreviewManager inherits ManagerWindow {
         SyncUi.can-manage = !root.pairing-open && root.devices.length > 0;
         SyncUi.selection = root.devices.length > 0 && (!root.pairing-open || root.pairing-target != "") ? 0 : -1;
     }
+    function show-sync-status() {
+        SyncUi.status = root.identity-authorization ? "同步需要一次钥匙串授权" : "正在监听      TCP 47820";
+        SyncUi.activity = root.identity-authorization
+            ? "请为 RookieClip Identity Host 选择「始终允许」，现有配对会继续使用。"
+            : root.devices.length > 0 ? "最近从 ThinkBook14 收到剪贴板" : "";
+        SyncUi.syncing = !root.identity-authorization;
+        SyncUi.toggle-label = root.identity-authorization ? "授权同步" : "关闭同步";
+    }
     init => {
         root.section = root.preview-page;
         Theme.dark = root.preview-dark;
@@ -79,14 +96,14 @@ export component PreviewManager inherits ManagerWindow {
         PreferencesUi.count-fraction = root.count-usage;
         PreferencesUi.physical-size = "SQLite  12.4 MiB     WAL  384 KiB";
         PreferencesUi.version = "0.1.0-alpha.7";
+        PreferencesUi.update-status = root.preview-update-status;
+        PreferencesUi.can-check-update = root.preview-can-check-update;
+        PreferencesUi.has-updater = root.preview-has-updater;
         PreferencesUi.data-path = root.preview-path;
         root.show-devices();
         SyncUi.settings-status = root.settings-status;
         SyncUi.local = "台式机  ·  100.64.0.12";
-        SyncUi.status = "正在监听      TCP 47820";
-        SyncUi.activity = root.devices.length > 0 ? "最近从 ThinkBook14 收到剪贴板" : "";
-        SyncUi.syncing = true;
-        SyncUi.toggle-label = "关闭同步";
+        root.show-sync-status();
         SyncUi.can-toggle = true;
         SyncUi.alias = "ThinkBook14";
     }

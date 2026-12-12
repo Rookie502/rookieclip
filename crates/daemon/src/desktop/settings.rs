@@ -191,6 +191,16 @@ fn set_sync(
     answer.recv().map_err(|_| "剪贴板服务已停止".to_owned())?
 }
 
+#[cfg(target_os = "macos")]
+fn authorize_sync(path: &Path, report: &Report) -> std::result::Result<(), String> {
+    History::open(path)
+        .and_then(|history| rookieclip_core::transport::authorize_identity(&history))
+        .map_err(|error| {
+            *report.lock().unwrap() = State::failed(&error);
+            sync::describe(&error)
+        })
+}
+
 fn worker(
     path: PathBuf,
     report: Report,
@@ -203,7 +213,17 @@ fn worker(
         let update = match action {
             Action::Refresh => Update::Devices(discover(&path).map_err(|err| err.to_string())),
             Action::Toggle(enable) => {
-                let message = match set_sync(&requests, enable, true) {
+                #[cfg(target_os = "macos")]
+                let authorization =
+                    if enable && matches!(*report.lock().unwrap(), State::IdentityAuthorization) {
+                        authorize_sync(&path, &report)
+                    } else {
+                        Ok(())
+                    };
+                #[cfg(windows)]
+                let authorization = Ok(());
+                let result = authorization.and_then(|()| set_sync(&requests, enable, true));
+                let message = match result {
                     Ok(()) if enable => "已开启同步".into(),
                     Ok(()) => "已关闭同步".into(),
                     Err(error) => format!("无法更改同步状态：{error}"),
@@ -862,6 +882,12 @@ impl Page {
         let (status, activity, toggle) = match &*self.report.lock().unwrap() {
             State::Off => ("同步已关闭".into(), String::new(), "开启同步"),
             State::Starting => ("正在启动同步…".into(), String::new(), "正在启动"),
+            #[cfg(target_os = "macos")]
+            State::IdentityAuthorization => (
+                "同步需要一次钥匙串授权".into(),
+                "请为 RookieClip Identity Host 选择「始终允许」，现有配对会继续使用。".into(),
+                "授权同步",
+            ),
             State::Failed(error) => ("同步未启动".into(), error.clone(), "重试同步"),
             State::Running(address, activity) => {
                 let activity = activity.lock().unwrap();

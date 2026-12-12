@@ -23,6 +23,18 @@ pub enum Error {
     #[error("文件或文件夹已移动、删除，或接收缓存已清理")]
     HistoryFileUnavailable,
 
+    #[cfg(target_os = "macos")]
+    #[error("RookieClip Identity Host needs permission to read the login keychain")]
+    MacIdentityAuthorizationRequired,
+
+    #[cfg(target_os = "macos")]
+    #[error("RookieClip Identity Host is unavailable or could not be verified")]
+    MacIdentityHostUnavailable,
+
+    #[cfg(target_os = "macos")]
+    #[error("the saved RookieClip identity could not be used ({0})")]
+    MacIdentityKeyUnavailable(i32),
+
     /// A clipboard or window API reported a Windows error.
     #[cfg(windows)]
     #[error(transparent)]

@@ -55,6 +55,7 @@ enum Field {
     CloseAfterPaste,
     CloseVisibleOnHotkey,
     TrayClick,
+    UpdateInterval,
 }
 use Field::*;
 
@@ -74,11 +75,19 @@ enum Input {
     Scale,
     Apps,
     TrayClick,
+    Interval,
 }
 
 struct Spec(Field, usize, &'static str, &'static str, Input);
 
 const SPECS: &[Spec] = &[
+    Spec(
+        UpdateInterval,
+        ABOUT,
+        "自动检查间隔",
+        "可输入 60–10080 分钟",
+        Input::Interval,
+    ),
     Spec(
         Login,
         GENERAL,
@@ -421,7 +430,10 @@ impl Page {
                 continue;
             }
             let now = Instant::now();
-            let due = if matches!(input, Input::Number | Input::Text | Input::Apps) {
+            let due = if matches!(
+                input,
+                Input::Number | Input::Text | Input::Apps | Input::Interval
+            ) {
                 self.typing = Some(id);
                 // A retention limit must be complete before it can be confirmed.
                 (!field.controls_retention()).then_some(now + INPUT_SETTLE)
@@ -861,6 +873,7 @@ impl Page {
                         editor: match input {
                             Input::Check => 0,
                             Input::Number | Input::Text | Input::Apps => 1,
+                            Input::Interval => 3,
                             _ => 2,
                         },
                         choices: Rc::new(VecModel::from(options)).into(),
@@ -881,6 +894,7 @@ fn field_value(field: Field, p: &Preferences) -> String {
             .find(|(_, action)| *action == p.tray_click_action)
             .map_or(TRAY_ACTIONS[0].0, |(label, _)| *label)
             .into(),
+        UpdateInterval => p.update_check_minutes.to_string(),
         QuickClick => p.quick_click_to_copy.to_string(),
         CloseAfterPaste => p.close_quick_after_paste.to_string(),
         CloseVisibleOnHotkey => p.close_visible_quick_on_hotkey.to_string(),
@@ -943,6 +957,7 @@ impl Change {
                     .get(self.choice)
                     .map_or(TrayClickAction::QuickPanel, |(_, action)| *action)
             }
+            UpdateInterval => p.update_check_minutes = number()?,
             QuickClick => p.quick_click_to_copy = checked,
             CloseAfterPaste => p.close_quick_after_paste = checked,
             CloseVisibleOnHotkey => p.close_visible_quick_on_hotkey = checked,

@@ -197,6 +197,10 @@ jobs:
       - name: Build release
         run: cargo build --locked --release --target "$ROOKIECLIP_TARGET" -p rookieclip-daemon
 
+      - name: Build the fixed identity host
+        if: inputs.macos_updates
+        run: cargo build --locked --release --target "$ROOKIECLIP_TARGET" -p rookieclip-core --features macos-identity-host --bin rookieclip-identity-host
+
       - name: Package and smoke-test the ZIP and DMG installer
         id: package
         env:
@@ -214,7 +218,8 @@ jobs:
             shasum -a 256 -c "$(basename "$archive").sha256" "$(basename "$installer").sha256")
           smoke="$(mktemp -d)"
           desktop_pid=
-          trap 'if [[ -n "$desktop_pid" ]]; then kill "$desktop_pid" 2>/dev/null || true; fi; hdiutil detach "$smoke/volume" >/dev/null 2>&1 || true; rm -rf "$smoke"' EXIT
+          identity_pid=
+          trap 'if [[ -n "$desktop_pid" ]]; then kill "$desktop_pid" 2>/dev/null || true; fi; if [[ -n "$identity_pid" ]]; then kill "$identity_pid" 2>/dev/null || true; fi; hdiutil detach "$smoke/volume" >/dev/null 2>&1 || true; rm -rf "$smoke"' EXIT
           ditto -x -k "$archive" "$smoke/portable"
           "$smoke/portable/rookieclip-daemon" --version
           "$smoke/portable/rookieclip-daemon" --help
@@ -227,6 +232,13 @@ jobs:
           mkdir "$smoke/Applications"
           ditto "$smoke/volume/RookieClip.app" "$app"
           ditto "$smoke/volume/RookieClip Paste Host.app" "$host"
+          if [[ "$MACOS_UPDATES" == true ]]; then
+            test ! -e "$smoke/volume/RookieClip Identity Host.app"
+            template="$app/Contents/Helpers/RookieClip Identity Host.app"
+            codesign --verify --deep --strict "$template"
+            test -n "$(xattr -px io.github.rookie502.rookieclip.identity-proof "$template")"
+            test -n "$(xattr -px io.github.rookie502.rookieclip.identity-proof "$app")"
+          fi
           hdiutil detach "$smoke/volume"
           plutil -lint "$app/Contents/Info.plist"
           plutil -lint "$host/Contents/Info.plist"
@@ -301,6 +313,28 @@ jobs:
           "$desktop" --ui
           sleep 2
           screencapture -x target/ui-previews/rookieclip-macos-dark.png || true
+          if [[ "$MACOS_UPDATES" == true ]]; then
+            # Use an isolated identity in this runner's login keychain.
+            # The desktop signs through the packaged host, including after it restarts.
+            "$desktop" --authorize-sync-identity
+            "$desktop" --check-sync-identity
+            identity="$HOME/Library/Application Support/RookieClip/Helpers/RookieClip Identity Host.app"
+            codesign --verify --deep --strict "$identity"
+            cmp <(xattr -px io.github.rookie502.rookieclip.identity-proof "$template") \
+                <(xattr -px io.github.rookie502.rookieclip.identity-proof "$identity")
+            identity_executable="$identity/Contents/MacOS/rookieclip-identity-host"
+            identity_pid="$(pgrep -fx "$identity_executable")"
+            kill "$identity_pid"
+            for attempt in {1..20}; do
+              if ! kill -0 "$identity_pid" 2>/dev/null; then break; fi
+              sleep 0.2
+            done
+            ! kill -0 "$identity_pid" 2>/dev/null
+            "$desktop" --check-sync-identity
+            restarted_identity="$(pgrep -fx "$identity_executable")"
+            test "$restarted_identity" != "$identity_pid"
+            identity_pid="$restarted_identity"
+          fi
           printf 'archive=%s\n' "$archive" >> "$GITHUB_OUTPUT"
           printf 'installer=%s\n' "$installer" >> "$GITHUB_OUTPUT"
 

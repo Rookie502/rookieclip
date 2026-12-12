@@ -27,6 +27,7 @@ pub struct CaptureControl {
     // The low word is the pause generation (odd while paused). The high word
     // is the clipboard sequence observed on resume.
     state: AtomicU64,
+    #[cfg(target_os = "macos")]
     replaceable_file_copy: AtomicU64,
 }
 
@@ -64,6 +65,7 @@ impl CaptureControl {
     }
 
     /// An eligible file copy may be replaced after the normal local-copy grace period.
+    #[cfg(target_os = "macos")]
     pub fn allow_replace_file_copy(&self, capture: &Capture) {
         if self.accepts(capture) && sequence() == capture.sequence {
             self.replaceable_file_copy
@@ -74,6 +76,7 @@ impl CaptureControl {
 
 pub struct Capture {
     state: u64,
+    #[cfg(target_os = "macos")]
     sequence: u32,
     pub content: ClipboardContent,
     pub application: Option<PathBuf>,
@@ -119,15 +122,18 @@ pub fn apply_remote(
     expected_sequence: u32,
 ) -> Result<bool> {
     Ok(platform::write(content, source, write_sequence, || {
-        control.is_current(epoch)
-            && sequence() == expected_sequence
-            && platform::permits_remote_write(
-                source,
-                control.replaceable_file_copy.load(Ordering::Acquire)
-                    == u64::from(expected_sequence) + 1,
-            )
-            && sequence() == expected_sequence
-            && control.is_current(epoch)
+        if !control.is_current(epoch) || sequence() != expected_sequence {
+            return false;
+        }
+        #[cfg(windows)]
+        let permitted = platform::permits_remote_write(source);
+        #[cfg(target_os = "macos")]
+        let permitted = platform::permits_remote_write(
+            source,
+            control.replaceable_file_copy.load(Ordering::Acquire)
+                == u64::from(expected_sequence) + 1,
+        );
+        permitted && sequence() == expected_sequence && control.is_current(epoch)
     })?
     .is_some())
 }

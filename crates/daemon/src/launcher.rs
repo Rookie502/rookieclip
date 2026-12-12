@@ -11,6 +11,23 @@ fn main() -> std::process::ExitCode {
 
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
+    if first.as_deref() == Some(std::ffi::OsStr::new("--migrate-layout")) {
+        let (Some(root), Some(parent), Some(mode)) = (args.next(), args.next(), args.next()) else {
+            return ExitCode::FAILURE;
+        };
+        let Some(parent) = parent.to_str().and_then(|value| value.parse().ok()) else {
+            return ExitCode::FAILURE;
+        };
+        return match rookieclip_daemon::resident::migrate_layout(
+            root.into(),
+            parent,
+            mode,
+            args.any(|arg| arg == "--sync"),
+        ) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     if first.as_deref() == Some(std::ffi::OsStr::new("--resident")) {
         let (Some(root), Some(mode)) = (args.next(), args.next()) else {
             return ExitCode::FAILURE;

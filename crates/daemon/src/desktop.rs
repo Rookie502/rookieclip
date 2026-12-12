@@ -33,7 +33,7 @@ use self::assets::{Cache, Key, Visual};
 use self::focus::Target;
 use self::instance::Instance;
 use self::view::View;
-use crate::update_activity::{Activity, Operation, QuietPeriod};
+use crate::update_activity::{Activity, Operation, QuietPeriod, UpdateStatus};
 use crate::{PreferenceState, SharedPreferences};
 use rookieclip_core::clipboard;
 use rookieclip_core::config::{Preferences, TrayClickAction};
@@ -63,13 +63,16 @@ pub(super) fn run(
         History::check_update_schema(&path)?;
     }
     #[cfg(windows)]
-    if probe.is_none() && !rookieclip_daemon::resident::active() {
+    if probe.is_none() {
         let mode = match launch {
             Launch::Quick => "--popup",
             Launch::History => "--ui",
             Launch::Hidden => "--panel",
         };
-        if rookieclip_daemon::resident::start_if_installed(mode, networked)? {
+        if rookieclip_daemon::resident::redirect_legacy_desktop(mode, networked)?
+            || (!rookieclip_daemon::resident::active()
+                && rookieclip_daemon::resident::start_if_installed(mode, networked)?)
+        {
             return Ok(());
         }
     }
@@ -186,6 +189,10 @@ pub(super) fn run(
         let _ = sender.send(UiAction::Preference(name));
     });
     let sender = tx.clone();
+    manager.global::<PreferencesUi>().on_check_update(move || {
+        let _ = sender.send(UiAction::CheckUpdate);
+    });
+    let sender = tx.clone();
     manager.global::<SyncUi>().on_select(move |index| {
         let _ = sender.send(UiAction::Device(index));
     });
@@ -235,6 +242,7 @@ pub(super) fn run(
         update_activity,
         capture_ready,
         exit_requested: false,
+        check_update: false,
         hotkey_note: if hotkey_ready {
             platform::display_hotkey(&hotkey)
         } else {
@@ -242,9 +250,11 @@ pub(super) fn run(
         },
     };
     #[cfg(windows)]
-    let updater = Rc::new(RefCell::new(crate::updates::start()));
+    let updater = Rc::new(RefCell::new(crate::updates::start(
+        ui.applied.update_check_minutes,
+    )));
     #[cfg(windows)]
-    if updater.borrow().is_some() && ui.applied.start_on_login {
+    if probe.is_none() && updater.borrow().is_some() && ui.applied.start_on_login {
         if let Err(error) = prefs::set_startup(&ui.applied) {
             tracing::warn!(%error, "could not move the startup entry to the installed copy");
         }
@@ -253,10 +263,18 @@ pub(super) fn run(
     let mut launch = Some(launch);
     #[cfg(windows)]
     let timer_updater = Rc::clone(&updater);
+    #[cfg(windows)]
+    let layout_migrating = Rc::new(std::cell::Cell::new(false));
+    #[cfg(windows)]
+    let timer_layout_migrating = Rc::clone(&layout_migrating);
+    #[cfg(windows)]
+    let mut needs_layout = rookieclip_daemon::resident::needs_layout_migration();
     #[cfg(target_os = "macos")]
-    let updater = macos_updates::Updater::start();
+    let updater = macos_updates::Updater::start(ui.applied.update_check_minutes);
     let mut quiet = QuietPeriod::default();
     let mut restart = None;
+    let mut last_update_status = None;
+    let mut update_minutes = ui.applied.update_check_minutes;
     timer.start(TimerMode::Repeated, Duration::from_millis(20), move || {
         #[cfg(windows)]
         if restart.is_some() {
@@ -293,13 +311,42 @@ pub(super) fn run(
         ui.tick();
         #[cfg(windows)]
         ui.publish_resident_state();
+        let check = std::mem::take(&mut ui.check_update);
+        let interval = ui.applied.update_check_minutes;
         #[cfg(windows)]
-        let ready = timer_updater
-            .borrow_mut()
-            .as_mut()
-            .is_some_and(crate::updates::Updates::ready);
+        let (ready, status) = timer_updater.borrow_mut().as_mut().map_or(
+            (false, UpdateStatus::Unavailable),
+            |updater| {
+                if update_minutes != interval {
+                    updater.set_interval(interval);
+                }
+                if check {
+                    updater.check_now();
+                }
+                (updater.ready(), updater.status())
+            },
+        );
         #[cfg(target_os = "macos")]
-        let ready = updater.as_ref().is_some_and(macos_updates::Updater::ready);
+        let (ready, status) =
+            updater
+                .as_ref()
+                .map_or((false, UpdateStatus::Unavailable), |updater| {
+                    if update_minutes != interval {
+                        updater.set_interval(interval);
+                    }
+                    if check {
+                        updater.check_now();
+                    }
+                    (updater.ready(), updater.status())
+                });
+        update_minutes = interval;
+        if last_update_status != Some(status) {
+            let form = ui.manager.global::<PreferencesUi>();
+            form.set_can_check_update(status.can_check());
+            form.set_has_updater(status != UpdateStatus::Unavailable);
+            form.set_update_status(status.message().into());
+            last_update_status = Some(status);
+        }
         #[cfg(target_os = "macos")]
         if restart.is_some() {
             if updater
@@ -310,13 +357,30 @@ pub(super) fn run(
             }
             restart = None;
         }
-        let sequence = (ready && ui.update_idle()).then(clipboard::sequence);
+        #[cfg(windows)]
+        let ready_to_switch = ready || needs_layout;
+        #[cfg(target_os = "macos")]
+        let ready_to_switch = ready;
+        let sequence = (ready_to_switch && ui.update_idle()).then(clipboard::sequence);
         if !quiet.elapsed(sequence, Instant::now()) {
             return;
         }
         let Some(reservation) = ui.update_activity.reserve_restart() else {
             return;
         };
+        #[cfg(windows)]
+        if std::mem::take(&mut needs_layout) {
+            match rookieclip_daemon::resident::migrate_when_idle(networked) {
+                Ok(true) => {
+                    timer_layout_migrating.set(true);
+                    restart = Some(reservation);
+                    let _ = slint::quit_event_loop();
+                    return;
+                }
+                Ok(false) => {}
+                Err(error) => tracing::warn!(%error, "could not arrange Windows layout migration"),
+            }
+        }
         #[cfg(windows)]
         let handoff_hotkey = ui
             .registered_hotkey
@@ -344,8 +408,10 @@ pub(super) fn run(
     });
     slint::run_event_loop_until_quit()?;
     #[cfg(windows)]
-    if let Some(updater) = updater.borrow_mut().as_mut() {
-        updater.apply_on_exit();
+    if !layout_migrating.get() {
+        if let Some(updater) = updater.borrow_mut().as_mut() {
+            updater.apply_on_exit();
+        }
     }
     Ok(())
 }
@@ -383,6 +449,7 @@ enum UiAction {
     PreferenceEdit(i32, SharedString),
     PreferenceCommit(i32),
     Preference(SharedString),
+    CheckUpdate,
     #[cfg(target_os = "macos")]
     DeleteHistory(usize, i64),
     Device(i32),
@@ -789,6 +856,7 @@ struct Desktop {
     update_activity: Activity,
     capture_ready: Arc<AtomicBool>,
     exit_requested: bool,
+    check_update: bool,
 }
 
 impl Desktop {
@@ -961,6 +1029,7 @@ impl Desktop {
             UiAction::PreferenceEdit(id, value) => self.preferences.edit(id, value),
             UiAction::PreferenceCommit(id) => self.preferences.commit(id),
             UiAction::Preference(name) => self.preferences.action(&name),
+            UiAction::CheckUpdate => self.check_update = true,
             #[cfg(target_os = "macos")]
             UiAction::DeleteHistory(pane, id) => self.manage(pane, HistoryAction::Delete(id)),
             UiAction::Device(index) => self.settings.select(index),

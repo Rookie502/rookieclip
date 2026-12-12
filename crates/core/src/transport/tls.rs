@@ -5,9 +5,14 @@ use std::time::{Duration, Instant};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{self, CryptoProvider};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+#[cfg(any(windows, target_os = "macos", test))]
+use rustls::pki_types::PrivateKeyDer;
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::server::ParsedCertificate;
+#[cfg(any(windows, target_os = "macos", test))]
+use rustls::sign::SigningKey;
+use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use rustls::{
     CertificateError, ClientConfig, ClientConnection, DigitallySignedStruct, DistinguishedName,
     Error, ServerConfig, ServerConnection, SignatureScheme, StreamOwned,
@@ -47,8 +52,7 @@ impl Protocol {
 }
 
 pub struct Identity {
-    certificate: CertificateDer<'static>,
-    key: PrivateKeyDer<'static>,
+    certified: Arc<CertifiedKey>,
     fingerprint: Fingerprint,
 }
 
@@ -64,11 +68,22 @@ impl Identity {
 
     #[cfg(any(windows, target_os = "macos", test))]
     pub(super) fn from_der(certificate: Vec<u8>, key: Vec<u8>) -> Result<Self> {
+        let key: PrivateKeyDer<'static> = rustls::pki_types::PrivatePkcs8KeyDer::from(key).into();
+        let key = provider()
+            .key_provider
+            .load_private_key(key)
+            .map_err(io::Error::other)?;
+        Self::with_signer(certificate, key)
+    }
+
+    #[cfg(any(windows, target_os = "macos", test))]
+    pub(super) fn with_signer(certificate: Vec<u8>, key: Arc<dyn SigningKey>) -> Result<Self> {
         let certificate = CertificateDer::from(certificate);
         let fingerprint = fingerprint(&certificate).map_err(io::Error::other)?;
+        let certified = CertifiedKey::new(vec![certificate], key);
+        certified.keys_match().map_err(io::Error::other)?;
         Ok(Self {
-            certificate,
-            key: rustls::pki_types::PrivatePkcs8KeyDer::from(key).into(),
+            certified: Arc::new(certified),
             fingerprint,
         })
     }
@@ -81,6 +96,81 @@ impl Identity {
 fn fingerprint(certificate: &CertificateDer<'_>) -> std::result::Result<Fingerprint, Error> {
     let parsed = ParsedCertificate::try_from(certificate)?;
     Ok(Sha256::digest(parsed.subject_public_key_info().as_ref()).into())
+}
+
+#[cfg(test)]
+mod signing_tests {
+    use super::*;
+    use rustls::sign::Signer;
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+
+    #[derive(Debug)]
+    struct DelegatedKey(Arc<dyn SigningKey>, Arc<AtomicUsize>);
+
+    #[derive(Debug)]
+    struct DelegatedSigner(Box<dyn Signer>, Arc<AtomicUsize>);
+
+    impl SigningKey for DelegatedKey {
+        fn choose_scheme(&self, schemes: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+            Some(Box::new(DelegatedSigner(
+                self.0.choose_scheme(schemes)?,
+                self.1.clone(),
+            )))
+        }
+        fn algorithm(&self) -> rustls::SignatureAlgorithm {
+            self.0.algorithm()
+        }
+        fn public_key(&self) -> Option<rustls::pki_types::SubjectPublicKeyInfoDer<'_>> {
+            self.0.public_key()
+        }
+    }
+
+    impl Signer for DelegatedSigner {
+        fn sign(&self, message: &[u8]) -> std::result::Result<Vec<u8>, Error> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.sign(message)
+        }
+        fn scheme(&self) -> SignatureScheme {
+            self.0.scheme()
+        }
+    }
+
+    #[test]
+    fn delegated_key_preserves_pairing_and_signs_both_directions() -> Result<()> {
+        let (certificate, private) = Identity::generate()?;
+        let legacy = Identity::from_der(certificate.clone(), private.clone())?;
+        let private = rustls::pki_types::PrivatePkcs8KeyDer::from(private).into();
+        let signer = provider()
+            .key_provider
+            .load_private_key(private)
+            .map_err(io::Error::other)?;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let hosted =
+            Identity::with_signer(certificate, Arc::new(DelegatedKey(signer, calls.clone())))?;
+        assert_eq!(hosted.fingerprint(), legacy.fingerprint());
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let endpoint = listener.local_addr()?;
+        let config = server_config(&hosted, Some(vec![legacy.fingerprint()]))?;
+        let worker = thread::spawn(move || -> Result<()> {
+            let mut session = server(listener.accept()?.0, config)?;
+            let mut packet = [0];
+            session.read_exact(&mut packet)?;
+            assert_eq!(packet, [42]);
+            Ok(())
+        });
+        let mut session = client(
+            TcpStream::connect(endpoint)?,
+            &hosted,
+            Some(legacy.fingerprint()),
+            Protocol::Text,
+        )?;
+        session.write_all(&[42])?;
+        worker.join().unwrap()?;
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        Ok(())
+    }
 }
 
 /// None is used only by the one-shot PAKE endpoint. The TLS CertificateVerify
@@ -222,8 +312,7 @@ pub(super) fn client(
         .map_err(io::Error::other)?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(trust))
-        .with_client_auth_cert(vec![identity.certificate.clone()], identity.key.clone_key())
-        .map_err(io::Error::other)?;
+        .with_client_cert_resolver(Arc::new(SingleCertAndKey::from(identity.certified.clone())));
     config.alpn_protocols.push(protocol.to_vec());
     config.resumption = rustls::client::Resumption::disabled();
     let connection = ClientConnection::new(
@@ -255,8 +344,7 @@ pub(super) fn server_config(
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(io::Error::other)?
         .with_client_cert_verifier(Arc::new(trust))
-        .with_single_cert(vec![identity.certificate.clone()], identity.key.clone_key())
-        .map_err(io::Error::other)?;
+        .with_cert_resolver(Arc::new(SingleCertAndKey::from(identity.certified.clone())));
     config.alpn_protocols = protocols.iter().map(|protocol| protocol.to_vec()).collect();
     config.send_tls13_tickets = 0;
     Ok(Arc::new(config))

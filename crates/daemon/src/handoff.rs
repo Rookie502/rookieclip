@@ -127,7 +127,85 @@ impl Drop for Prepared {
 }
 
 pub fn rejected(root: &Path, version: &str) -> bool {
-    fs::read_to_string(staging_dir(root).join(FAILED_VERSION)).is_ok_and(|value| value == version)
+    let directory = staging_dir(root);
+    if fs::read_to_string(directory.join(FAILED_VERSION)).is_ok_and(|value| value.trim() == version)
+    {
+        return !archive_sharing_failure(root, &directory, version);
+    }
+    false
+}
+
+/// Older hosts marked every failed apply as a bad release. Only retire that
+/// decision when the last attempt for this installation never reached the swap.
+fn archive_sharing_failure(root: &Path, directory: &Path, version: &str) -> bool {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return false;
+    };
+    let latest = entries
+        .flatten()
+        .filter_map(|entry| {
+            if !entry.file_type().ok()?.is_dir() {
+                return None;
+            }
+            let path = entry.path();
+            let file = path.join("plan.json");
+            let plan: Plan = serde_json::from_slice(&fs::read(&file).ok()?).ok()?;
+            if plan.root != root || plan.version != version {
+                return None;
+            }
+            Some((file.metadata().ok()?.modified().ok()?, path))
+        })
+        .max();
+    let Some((_, attempt)) = latest else {
+        return false;
+    };
+    if [READY, RELEASED, ACCEPTED, "rolled-back", "failed"]
+        .iter()
+        .any(|name| attempt.join(name).try_exists().unwrap_or(true))
+    {
+        return false;
+    }
+    let Ok(log) = fs::read_to_string(attempt.join("apply.log")) else {
+        return false;
+    };
+    let Some((_, backup)) = log.split_once("Backing up current dir") else {
+        return false;
+    };
+    let Some((_, failure)) = backup.split_once("code: 32,") else {
+        return false;
+    };
+    if !failure.contains("Apply error")
+        || log.contains("Replacing current dir")
+        || log.contains("applied successfully")
+    {
+        return false;
+    }
+    let marker = directory.join(FAILED_VERSION);
+    if !fs::read_to_string(&marker).is_ok_and(|value| value.trim() == version) {
+        return false;
+    }
+    let archive = attempt.join("failed-version.sharing-violation");
+    if archive.try_exists().unwrap_or(true) {
+        return false;
+    }
+    fs::rename(marker, archive).is_ok()
+}
+
+pub(crate) fn migrate_rejection(legacy: &Path, desktop: &Path) -> io::Result<()> {
+    let directory = staging_dir(legacy);
+    let marker = directory.join(FAILED_VERSION);
+    let version = match fs::read_to_string(&marker) {
+        Ok(value) => value,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let version = version.trim();
+    if !version.is_empty() && !archive_sharing_failure(legacy, &directory, version) {
+        let target = staging_dir(desktop);
+        fs::create_dir_all(&target)?;
+        fs::write(target.join(FAILED_VERSION), version)?;
+    }
+    Ok(())
 }
 
 pub struct Probe(PathBuf);
@@ -172,6 +250,7 @@ pub fn supervise() -> io::Result<()> {
     if exe.file_name() != Some(OsStr::new(SUPERVISOR)) {
         return Err(io::Error::other("invalid supervisor path"));
     }
+    std::env::set_current_dir(directory)?;
     let plan = read_plan(directory)?;
     let mut hotkey = HotkeyWindow::new(plan.hotkey, plan.dark);
     run_plan(directory, &plan, &mut hotkey)?;
@@ -216,12 +295,42 @@ fn run_plan(directory: &Path, plan: &Plan, shell: &mut impl UpdateShell) -> io::
     ))
     .map_err(io::Error::other)?;
     let current = locator.get_current_bin_dir();
-    let child = match apply_and_probe(directory, &locator, plan, shell) {
-        Ok(child) => child,
+    let retry = staging_dir(&plan.root).join("retry-apply");
+    let child = match apply_package(directory, &locator, plan, shell) {
+        Ok(()) => match probe_candidate(directory, &locator, plan, shell) {
+            Ok(child) => {
+                let _ = fs::remove_file(&retry);
+                child
+            }
+            Err(error) => {
+                let _ = fs::write(directory.join("failure.txt"), format!("startup: {error}"));
+                wait_for_old_process(plan.old_pid, shell)?;
+                rollback(directory, &locator, &current, plan, shell, true)?
+            }
+        },
         Err(error) => {
-            let _ = fs::write(directory.join("failure.txt"), error.to_string());
+            let locked = fs::read_to_string(directory.join("apply.log"))
+                .is_ok_and(|log| log.contains("code: 32,") || log.contains("os error 32"));
+            let reason = if locked {
+                "apply (Windows error 32)"
+            } else {
+                "apply"
+            };
+            let _ = fs::write(directory.join("failure.txt"), format!("{reason}: {error}"));
             wait_for_old_process(plan.old_pid, shell)?;
-            rollback(directory, &locator, &current, plan, shell)?
+            let _ = fs::write(&retry, &plan.version);
+            let original = crate::windows_layout::locator(&plan.root).is_ok_and(|installed| {
+                installed.get_manifest_version() == locator.get_manifest_version()
+            }) && current.join("rookieclip-daemon.exe").is_file();
+            if original {
+                // The installer never replaced current. Renaming it again would
+                // hit the same sharing violation and leave the tray orphaned.
+                let child = restart_previous(&current, plan, shell)?;
+                let _ = fs::write(directory.join("resumed"), []);
+                child
+            } else {
+                rollback(directory, &locator, &current, plan, shell, false)?
+            }
         }
     };
     let _ = fs::remove_dir_all(directory.join("previous"));
@@ -229,12 +338,12 @@ fn run_plan(directory: &Path, plan: &Plan, shell: &mut impl UpdateShell) -> io::
     Ok(child)
 }
 
-fn apply_and_probe(
+fn apply_package(
     directory: &Path,
     locator: &VelopackLocator,
     plan: &Plan,
     shell: &mut impl UpdateShell,
-) -> io::Result<Child> {
+) -> io::Result<()> {
     let root = locator.get_root_dir();
     let packages = locator.get_packages_dir();
     let mut installer = background(locator.get_update_path().as_os_str())
@@ -260,6 +369,15 @@ fn apply_and_probe(
             "Velopack did not switch to the expected version",
         ));
     }
+    Ok(())
+}
+
+fn probe_candidate(
+    directory: &Path,
+    locator: &VelopackLocator,
+    plan: &Plan,
+    shell: &mut impl UpdateShell,
+) -> io::Result<Child> {
     let mut command = daemon(locator.get_current_bin_dir().as_path(), plan.networked);
     command.env(HANDOFF_ENV, directory);
     shell.configure_child(&mut command);
@@ -299,15 +417,16 @@ fn rollback(
     current: &Path,
     plan: &Plan,
     shell: &mut impl UpdateShell,
+    startup_failed: bool,
 ) -> io::Result<Child> {
-    let rejected = staging_dir(&locator.get_root_dir()).join(FAILED_VERSION);
-    let _ = fs::write(rejected, &plan.version);
     let failed = directory.join("failed");
     let moved = current.exists();
     if moved {
-        fs::rename(current, &failed)?;
+        crate::windows_layout::retry_locked(|| fs::rename(current, &failed))?;
     }
-    if let Err(error) = fs::rename(directory.join("previous"), current) {
+    if let Err(error) =
+        crate::windows_layout::retry_locked(|| fs::rename(directory.join("previous"), current))
+    {
         if moved {
             let _ = fs::rename(&failed, current);
         }
@@ -318,14 +437,39 @@ fn rollback(
         directory.join("previous-updater.exe"),
         locator.get_update_path(),
     );
+    if startup_failed {
+        let rejected = staging_dir(&locator.get_root_dir()).join(FAILED_VERSION);
+        fs::write(rejected, &plan.version)?;
+    }
+    let child = restart_previous(current, plan, shell)?;
+    let _ = fs::remove_dir_all(failed);
+    let _ = fs::write(directory.join("rolled-back"), []);
+    Ok(child)
+}
+
+fn restart_previous(
+    current: &Path,
+    plan: &Plan,
+    shell: &mut impl UpdateShell,
+) -> io::Result<Child> {
     let _ = shell.release();
     let mut command = daemon(current, plan.networked);
     shell.configure_child(&mut command);
     let child = command.spawn()?;
     shell.spawned(child.id());
-    let _ = fs::remove_dir_all(failed);
-    fs::write(directory.join("rolled-back"), [])?;
     Ok(child)
+}
+
+pub fn retry_delay(root: &Path) -> Option<Duration> {
+    let elapsed = staging_dir(root)
+        .join("retry-apply")
+        .metadata()
+        .ok()?
+        .modified()
+        .ok()?
+        .elapsed()
+        .unwrap_or_default();
+    Some(Duration::from_secs(300).saturating_sub(elapsed)).filter(|wait| !wait.is_zero())
 }
 
 fn wait_for(
@@ -367,6 +511,21 @@ fn wait_for_old_process(pid: u32, shell: &mut impl UpdateShell) -> io::Result<()
     result
 }
 
+pub(crate) fn wait_for_migration_parent(pid: u32) -> io::Result<()> {
+    let process = match unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
+        Ok(process) => process,
+        Err(error) if error.code() == ERROR_INVALID_PARAMETER.to_hresult() => return Ok(()),
+        Err(error) => return Err(io::Error::other(error)),
+    };
+    let result = match unsafe { WaitForSingleObject(process, 20_000) } {
+        WAIT_OBJECT_0 => Ok(()),
+        WAIT_TIMEOUT => Err(io::Error::other("the previous desktop is still running")),
+        _ => Err(io::Error::last_os_error()),
+    };
+    let _ = unsafe { CloseHandle(process) };
+    result
+}
+
 fn stop(child: &mut Child) -> io::Result<()> {
     if child.try_wait()?.is_none() {
         child.kill()?;
@@ -377,6 +536,9 @@ fn stop(child: &mut Child) -> io::Result<()> {
 
 pub(crate) fn daemon(current: &Path, networked: bool) -> Command {
     let mut command = background(current.join("rookieclip-daemon.exe").as_os_str());
+    if let Some(root) = current.parent() {
+        command.current_dir(root);
+    }
     command.arg("--panel").env_remove(HANDOFF_ENV);
     if networked {
         command.arg("--sync");
@@ -386,6 +548,11 @@ pub(crate) fn daemon(current: &Path, networked: bool) -> Command {
 
 pub(crate) fn background(exe: &OsStr) -> Command {
     let mut command = Command::new(exe);
+    // A resident or updater holding the desktop as its working directory can
+    // block Velopack from renaming it, even if its executable lives elsewhere.
+    if let Some(directory) = Path::new(exe).parent().filter(|path| path.is_absolute()) {
+        command.current_dir(directory);
+    }
     command
         .creation_flags(CREATE_NO_WINDOW.0)
         .stdin(Stdio::null())
@@ -414,7 +581,7 @@ fn remove_completed_attempts(work: &Path) {
             continue;
         }
         let path = entry.path();
-        let expired = [ACCEPTED, "rolled-back"].iter().any(|name| {
+        let expired = [ACCEPTED, "rolled-back", "resumed"].iter().any(|name| {
             path.join(name)
                 .metadata()
                 .and_then(|file| file.modified())
@@ -436,7 +603,7 @@ fn safe_package(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
 }
 
-fn copy_program(source: &Path, destination: &Path) -> io::Result<()> {
+pub(crate) fn copy_program(source: &Path, destination: &Path) -> io::Result<()> {
     fs::create_dir(destination)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
@@ -543,5 +710,51 @@ impl UpdateShell for HotkeyWindow {
 impl Drop for HotkeyWindow {
     fn drop(&mut self) {
         let _ = self.release();
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    #[test]
+    fn only_pre_switch_sharing_violations_can_be_retried() -> io::Result<()> {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("rookieclip-rejection-{nonce}"));
+        let root = base.join("install");
+        let desktop = root.join("desktop");
+        let work = staging_dir(&root);
+        let attempt = work.join("123-456");
+        fs::create_dir_all(&attempt)?;
+        let version = "0.1.0-beta.10";
+        let plan = Plan {
+            root: root.clone(),
+            package: "test-full.nupkg".into(),
+            version: version.into(),
+            old_pid: 123,
+            networked: false,
+            hotkey: None,
+            dark: false,
+        };
+        fs::write(attempt.join("plan.json"), serde_json::to_vec(&plan)?)?;
+        fs::write(work.join(FAILED_VERSION), version)?;
+        let log = "Backing up current dir\nOs { code: 32, kind: Uncategorized }\nApply error";
+        fs::write(attempt.join("apply.log"), log)?;
+        fs::write(attempt.join("rolled-back"), [])?;
+        assert!(rejected(&root, version));
+        assert!(!rejected(&root, "0.1.0-beta.11"));
+        fs::remove_file(attempt.join("rolled-back"))?;
+        migrate_rejection(&root, &desktop)?;
+        assert!(!rejected(&root, version));
+        assert!(!rejected(&desktop, version));
+        assert_eq!(
+            fs::read_to_string(attempt.join("failed-version.sharing-violation"))?,
+            version
+        );
+        assert_eq!(fs::read_to_string(attempt.join("apply.log"))?, log);
+        fs::remove_dir_all(base)
     }
 }

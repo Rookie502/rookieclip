@@ -34,6 +34,12 @@ const RETRY_BUDGET: Duration = Duration::from_millis(1500);
 const MARKER_SIZE: usize = 72;
 const SOURCE_FORMAT: PCWSTR = w!("RookieClip.Source");
 const DROP_EFFECT_FORMAT: PCWSTR = w!("Preferred DropEffect");
+const SHELL_FILE_FORMATS: [PCWSTR; 4] = [
+    w!("Shell IDList Array"),
+    w!("FileGroupDescriptorW"),
+    w!("FileGroupDescriptor"),
+    w!("FileContents"),
+];
 
 /// An OLE apartment, initialized and released on the reader thread.
 pub(super) struct Ole;
@@ -91,34 +97,34 @@ pub(super) fn sequence() -> u32 {
 
 /// Called with the clipboard open before an automatic write. Checking formats
 /// does not ask Explorer to render its file data.
-pub(super) fn permits_remote_write(source: &[u8; 32], eligible_copy: bool) -> bool {
-    unsafe {
-        if IsClipboardFormatAvailable(u32::from(CF_HDROP.0)).is_err() {
-            return true;
-        }
+pub(super) fn permits_remote_write(source: &[u8; 32]) -> bool {
+    may_replace(
+        |format| unsafe { IsClipboardFormatAvailable(format).is_ok() },
+        |name| unsafe { RegisterClipboardFormatW(name) },
+        || {
+            let format = unsafe { RegisterClipboardFormatW(SOURCE_FORMAT) };
+            format != 0
+                && unsafe { IsClipboardFormatAvailable(format).is_ok() }
+                && clipboard_value::<MARKER_SIZE>(format)
+                    .is_some_and(|marker| marker[..source.len()] == source[..])
+        },
+    )
+}
 
-        // Check the move flag even after a copy was observed. Windows can
-        // delay incrementing the sequence number for newly advertised data.
-        if eligible_copy {
-            let effect = RegisterClipboardFormatW(DROP_EFFECT_FORMAT);
-            if effect != 0 {
-                if IsClipboardFormatAvailable(effect).is_err() {
-                    return true;
-                }
-                if clipboard_value::<4>(effect)
-                    .is_some_and(|bytes| hdrop::offers_copy(u32::from_le_bytes(bytes)))
-                {
-                    return true;
-                }
-            }
-        }
-
-        let format = RegisterClipboardFormatW(SOURCE_FORMAT);
-        format != 0
-            && IsClipboardFormatAvailable(format).is_ok()
-            && clipboard_value::<MARKER_SIZE>(format)
-                .is_some_and(|marker| marker[..source.len()] == source[..])
-    }
+fn may_replace(
+    available: impl Fn(u32) -> bool,
+    register: impl Fn(PCWSTR) -> u32,
+    owned_by_rookieclip: impl FnOnce() -> bool,
+) -> bool {
+    // Explorer and other shell providers can advertise files through
+    // delayed rendering or virtual formats, especially for network drives.
+    // Keep the user's file references until they copy something else.
+    let has_files = available(u32::from(CF_HDROP.0))
+        || SHELL_FILE_FORMATS.iter().any(|name| {
+            let format = register(*name);
+            format != 0 && available(format)
+        });
+    !has_files || owned_by_rookieclip()
 }
 
 fn clipboard_value<const N: usize>(format: u32) -> Option<[u8; N]> {
@@ -426,5 +432,101 @@ fn retry<T>(
         }
         thread::sleep(delay.min(remaining));
         delay = (delay * 2).min(Duration::from_millis(100));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use windows::Win32::System::StationsAndDesktops::{
+        GetProcessWindowStation, GetUserObjectInformationW, UOI_NAME,
+    };
+
+    #[test]
+    fn protects_every_shell_file_representation() {
+        let register = |name: PCWSTR| {
+            let names = [
+                "Shell IDList Array",
+                "FileGroupDescriptorW",
+                "FileGroupDescriptor",
+                "FileContents",
+            ];
+            let name = unsafe { name.to_string() }.unwrap();
+            names
+                .iter()
+                .position(|item| *item == name)
+                .map_or(0, |i| 0xC000 + i as u32)
+        };
+        for format in [u32::from(CF_HDROP.0), 0xC000, 0xC001, 0xC002, 0xC003] {
+            assert!(!may_replace(
+                |available| available == format,
+                register,
+                || false
+            ));
+            assert!(may_replace(
+                |available| available == format,
+                register,
+                || true
+            ));
+        }
+        assert!(may_replace(
+            |available| available == u32::from(CF_UNICODETEXT.0),
+            register,
+            || false
+        ));
+    }
+
+    #[test]
+    #[ignore = "writes to a private Windows window station's clipboard"]
+    fn background_sync_preserves_native_and_virtual_file_copies() -> Result<()> {
+        let mut name = [0u16; 128];
+        unsafe {
+            GetUserObjectInformationW(
+                HANDLE(GetProcessWindowStation()?.0),
+                UOI_NAME,
+                Some(name.as_mut_ptr().cast()),
+                std::mem::size_of_val(&name) as u32,
+                None,
+            )?;
+        }
+        assert!(String::from_utf16_lossy(&name).starts_with("RookieClipClipboardTest-"));
+
+        let owner = WriteWindow(message_window()?);
+        let paths = vec![
+            PathBuf::from(r"Z:\backup.iso"),
+            PathBuf::from(r"\\fileserver\shared\large.zip"),
+        ];
+        let local = crate::file_drop::FileDrop::new(paths).unwrap();
+        let remote = ClipboardContent::plain("同步文本".into());
+        let control = super::super::CaptureControl::default();
+        let epoch = control.running_epoch().unwrap();
+        let source = [0x43; 32];
+        let formats = [
+            (CF_HDROP.0, hdrop::encode(&local)),
+            (
+                unsafe { RegisterClipboardFormatW(w!("FileGroupDescriptorW")) } as u16,
+                vec![1],
+            ),
+        ];
+        for (format, bytes) in formats {
+            assert_ne!(format, 0);
+            let open = Open::new(owner.0)?;
+            unsafe { EmptyClipboard()? };
+            GlobalData::new(&bytes)?.publish(format)?;
+            open.close()?;
+            let original = sequence();
+            assert!(!super::super::apply_remote(
+                &remote, &source, 1, &control, epoch, original
+            )?);
+            assert_eq!(sequence(), original);
+            assert!(unsafe { IsClipboardFormatAvailable(u32::from(format)) }.is_ok());
+        }
+        let app_owned = ClipboardContent::file_drop(local);
+        let version = write(&app_owned, &source, 2, || true)?.unwrap();
+        assert!(super::super::apply_remote(
+            &remote, &source, 3, &control, epoch, version
+        )?);
+        Ok(())
     }
 }

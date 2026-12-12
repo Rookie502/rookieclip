@@ -30,3 +30,21 @@ python3 scripts/test-macos-sparkle.py run
 以 TextEdit 里**实际出现测试文本**为准。需要手动按 `⌘V` 时记为自动粘贴失败，即使辅助功能列表中开关仍然显示开启。结果保存在 `target/macos-hosted-sparkle-trial/permission-results.txt`。
 
 更新超过两分钟时，确认子程序的快捷面板、历史与设置窗口都已关闭，并查看终端是否出现 appcast 和更新 ZIP 的请求。Sparkle 详细记录可用 `log show --last 10m --predicate 'subsystem == "org.sparkle-project.Sparkle"'` 查看。 [Sparkle 测试文档](https://sparkle-project.org/documentation/)
+
+## 已配对设备的钥匙串迁移
+
+在 Mac 上用仓库源码构建试验版。需要另一台加入同一 Tailscale 网络的测试设备，用独立测试库运行 RookieClip，以免试验配对覆盖日常设备的配对。
+
+```sh
+python3 scripts/test-macos-sparkle.py prepare --identity
+python3 scripts/test-macos-sparkle.py run --identity
+```
+
+测试使用独立应用、钥匙串条目和历史库，产物在 `target/macos-identity-sparkle-trial`。
+
+1. 在构建 1 配对并开启同步，试一次双向复制。该构建仍由桌面程序读取自己的钥匙串条目。
+2. 在「关于」点「检查更新」，关窗后等待构建 1 升到构建 2。新版会在首次需要时部署身份助手。打开「同步」，点「授权同步」，给 **RookieClip Identity Host Trial** 选「始终允许」。记录迁移期间的钥匙串弹窗，并复测原配对。
+3. 用「检查更新」依次升到构建 3 和 4，每次测试双向同步及自动粘贴。脚本会核对证书、配对记录、身份助手摘要和 PID，并做一次静默签名自检。
+4. 按提示分别重启粘贴母程序和身份助手，重复测试。可再重启 Mac 并复测构建 4，观察钥匙串在登录后是否弹窗。
+
+记录每次的钥匙串弹窗次数以及自动粘贴结果。正常迁移的验收标准是首次身份助手授权最多一次，两个后续子程序升级和助手重启后均为零次，原设备可以继续双向同步。

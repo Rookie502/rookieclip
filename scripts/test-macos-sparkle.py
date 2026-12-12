@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and exercise three locally signed RookieClip bundles on a Mac."""
+"""Exercise macOS Sparkle upgrades, paste authorization, and optional TLS identity migration."""
 
 import argparse
 import base64
@@ -15,6 +15,7 @@ import plistlib
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -35,6 +36,7 @@ HOST_ID = "io.github.rookie502.rookieclip.paste-host-trial"
 HOST_SOCKET = "rc-hosted-trial-v1"
 HOST_BINARY = "rookieclip-paste-host"
 HOST_ARCHIVE = "RookieClip-Paste-Host-Trial.app.zip"
+IDENTITY_NAME = "RookieClip Identity Host Trial"
 DATA_DIR = f"Library/Application Support/{APP_NAME}"
 BUILDS = (1, 2, 3)
 NAMESPACE = "http://www.andymatuschak.org/xml-namespaces/sparkle"
@@ -135,9 +137,9 @@ def file_digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def trial_executables(work, target, architecture):
+def trial_executables(work, target, architecture, identity):
     prebuilt = REPO / "prebuilt" / architecture
-    if prebuilt.is_dir():
+    if prebuilt.is_dir() and not identity:
         expected = json.loads((prebuilt / "sha256.json").read_text(encoding="utf-8"))
         names = [HOST_BINARY, "notices.txt", *(f"rookieclip-daemon-{i}" for i in BUILDS)]
         for name in names:
@@ -160,6 +162,10 @@ def trial_executables(work, target, architecture):
     replace_once(source / "crates/daemon/src/main.rs", '"Library/Application Support/RookieClip"',
                  json.dumps(DATA_DIR))
     environment = dict(os.environ, CARGO_TARGET_DIR=str(work / "cargo-target"))
+    if identity:
+        run("cargo", "build", "--release", "--locked", "--target", target, "-p", "rookieclip-core",
+            "--features", "macos-identity-host", "--bin", package.IDENTITY_BINARY,
+            cwd=source, env=environment)
     for number in BUILDS:
         version = f"0.1.{number}"
         select_version(source, previous, version)
@@ -175,7 +181,7 @@ def trial_executables(work, target, architecture):
         yield number, executable, package.notices(metadata, daemon["id"]), None
 
 
-def prepare(output, port):
+def prepare(output, port, identity):
     if output.exists():
         raise RuntimeError(f"Choose a fresh output directory. This path exists: {output}")
     run("/usr/bin/xcrun", "--find", "swift", capture=True)
@@ -204,8 +210,9 @@ def prepare(output, port):
         sign(seed_feed, "--verify")
         hashes = set()
         host_digest = None
+        identity_digest = None
         documents = {name: REPO / name for name in ("LICENSE", "README.md")}
-        for number, executable, notices_text, host_binary in trial_executables(work, target, architecture):
+        for number, executable, notices_text, host_binary in trial_executables(work, target, architecture, identity):
             version = f"0.1.{number}"
             if run("/usr/bin/lipo", "-archs", str(executable), capture=True) != architecture:
                 raise RuntimeError(f"Unexpected architecture for build {number}.")
@@ -214,17 +221,27 @@ def prepare(output, port):
             hashes.add(file_digest(executable))
             volume = work / f"build-{number}" / "volume"
             volume.mkdir(parents=True)
+            hosted_identity = identity and number > 1
+            plist = {
+                **package.paste_client_settings(HOST_NAME, HOST_SOCKET),
+                "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
+            }
+            template = None
+            if hosted_identity:
+                binary = work / "cargo-target" / target / "release" / package.IDENTITY_BINARY
+                template = package.IdentityTemplate(binary, architecture, "rc-id-trial-v1", seed, IDENTITY_NAME)
             app = package.create_app(
                 volume, executable, version, BUNDLE_ID, documents, notices_text,
                 (framework, feed_url, public, str(number)), app_name=APP_NAME,
-                plist_overrides={
-                    **package.paste_client_settings(HOST_NAME, HOST_SOCKET),
-                    "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
-                },
+                plist_overrides=plist, identity=template,
             )
+            if hosted_identity and number == 2:
+                identity_digest = bundle_digest(app / "Contents/Helpers" / f"{IDENTITY_NAME}.app")
             run("/usr/bin/codesign", "--verify", "--deep", "--strict", str(app))
             archive = (products if number == 1 else feed) / f"RookieClip-Sparkle-Trial-{number}.app.zip"
             run("/usr/bin/ditto", "-c", "-k", "--keepParent", "--sequesterRsrc", str(app), str(archive))
+            if hosted_identity:
+                package.verify_identity_archive(archive, app, IDENTITY_NAME, volume.parent / "extracted")
             package.write_checksum(archive)
             if number == 1:
                 host = package.create_paste_host(
@@ -249,11 +266,13 @@ def prepare(output, port):
         if len(hashes) != len(BUILDS):
             raise RuntimeError("The three test executables must have different identities.")
         (products / "trial.json").write_text(
-            json.dumps({"port": port, "public_key": public, "host_digest": host_digest}),
+            json.dumps({"port": port, "public_key": public, "host_digest": host_digest,
+                        "identity_digest": identity_digest}),
             encoding="utf-8",
         )
         products.rename(output)
-    print(f"一份固定母程序和三份子程序已生成。接下来运行 python3 scripts/test-macos-sparkle.py run --output \"{output}\"")
+    option = " --identity" if identity else ""
+    print(f"测试包已生成。运行 python3 scripts/test-macos-sparkle.py run{option} --output \"{output}\"")
 
 
 def installed_build(app, public):
@@ -265,6 +284,33 @@ def installed_build(app, public):
     if info.get("CFBundleIdentifier") != BUNDLE_ID or info.get("SUPublicEDKey") != public:
         raise RuntimeError(f"这个位置已经有另一次测试的应用，请先移动它：{app}")
     return int(info["CFBundleVersion"])
+
+
+def paired_identity():
+    database = Path.home() / DATA_DIR / "history.sqlite3"
+    with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
+        identity = connection.execute("SELECT certificate FROM transport_identity WHERE id = 1").fetchone()
+        peers = connection.execute("SELECT * FROM paired_peers ORDER BY node_id").fetchall()
+    if not identity or not peers:
+        raise RuntimeError("先在试验版上完成一次真实设备配对，再记录基线。")
+    return {
+        "certificate": hashlib.sha256(identity[0]).hexdigest(),
+        "pairing": hashlib.sha256(repr(peers).encode()).hexdigest(),
+    }
+
+
+def check_trial_identity(output, app, identity, expected_digest):
+    baseline = json.loads((output / "legacy-identity.json").read_text(encoding="utf-8"))
+    if paired_identity() != baseline:
+        raise RuntimeError("原证书或已配对设备记录发生了变化。")
+    if bundle_digest(identity) != expected_digest:
+        raise RuntimeError("固定身份助手的文件摘要发生了变化。")
+    executable = app / "Contents/MacOS" / package.PACKAGE
+    run(str(executable), "--check-sync-identity")
+    pid = app_pid(identity, package.IDENTITY_BINARY)
+    if pid is None:
+        raise RuntimeError("没有看到固定身份助手。")
+    return pid
 
 
 def wait_for_build(app, public, expected):
@@ -324,10 +370,14 @@ class FeedHandler(SimpleHTTPRequestHandler):
         super().end_headers()
 
 
-def run_trial(output):
+def run_trial(output, test_identity):
     config = json.loads((output / "trial.json").read_text(encoding="utf-8"))
     app = Path.home() / "Applications" / f"{APP_NAME}.app"
     host = app.parent / f"{HOST_NAME}.app"
+    identity = Path.home() / DATA_DIR / "Helpers" / f"{IDENTITY_NAME}.app"
+    identity_digest = config.get("identity_digest")
+    if bool(identity_digest) != test_identity:
+        raise RuntimeError("prepare 和 run 必须使用相同的 --identity 选项。")
     existing = installed_build(app, config["public_key"])
     if existing is None and app.exists():
         raise RuntimeError(f"测试安装位置已经有文件：{app}")
@@ -343,10 +393,13 @@ def run_trial(output):
         existing = 1
     if not host.exists():
         run("/usr/bin/ditto", "-x", "-k", str(output / HOST_ARCHIVE), str(host.parent))
+    if test_identity and identity.exists() and bundle_digest(identity) != identity_digest:
+        raise RuntimeError(f"这个位置已有不同的身份助手，请先移动它：{identity}")
     if bundle_digest(host) != expected_digest:
         server.server_close()
         raise RuntimeError(f"这个位置已有不同的母程序，请先移动它：{host}")
     baseline_host = ensure_host(host)
+    identity_pid = None
     add_result(output, "固定母程序摘要", expected_digest)
     with server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -357,11 +410,12 @@ def run_trial(output):
                 staged = feed / ".appcast.tmp"
                 shutil.copy2(output / f"offer-{number}.xml", staged)
                 staged.replace(feed / "appcast.xml")
-                if number > existing:
+                if number > existing and not test_identity:
                     run("/usr/bin/defaults", "delete", BUNDLE_ID, "SULastCheckTime", check=False)
-                # A visible panel would veto the idle switch we are trying to exercise.
                 if not running(app):
                     run("/usr/bin/open", "-g", str(app), "--args", "--panel")
+                if number > existing and test_identity:
+                    input("在测试版「关于」点「检查更新」，确认下载开始后关闭窗口，按回车等待自动切换。")
                 wait_for_build(app, config["public_key"], number)
                 if bundle_digest(host) != expected_digest or app_pid(host, HOST_BINARY) != baseline_host:
                     raise RuntimeError("子程序升级期间，已授权的母程序内容或进程发生了变化。")
@@ -378,7 +432,20 @@ def run_trial(output):
                     baseline_host = restart_host(host, baseline_host)
                     result = input("母程序已重启，再试一次粘贴并记录基线：").strip()
                 add_result(output, f"子程序 {number}（PID {child}，母程序 PID {baseline_host}）", result)
-                if number < BUILDS[-1]:
+                if test_identity and number == 1:
+                    input("请用本测试版与另一台测试设备配对并打开同步，验证双向复制后按回车。")
+                    baseline = paired_identity()
+                    (output / "legacy-identity.json").write_text(json.dumps(baseline), encoding="utf-8")
+                elif test_identity:
+                    if number == 2:
+                        print(f"这是迁移版。在同步页点「授权同步」，给 {IDENTITY_NAME} 选择「始终允许」。")
+                    label = input("验证已有设备双向同步，记录钥匙串弹窗次数和结果：").strip()
+                    pid = check_trial_identity(output, app, identity, identity_digest)
+                    if identity_pid is not None and pid != identity_pid:
+                        raise RuntimeError("只升级子程序时，固定身份助手的 PID 发生了变化。")
+                    identity_pid = pid
+                    add_result(output, f"同步检查 {number}（身份助手 PID {pid}）", label)
+                if number < BUILDS[-1] and not test_identity:
                     input("关闭测试版的窗口并从菜单栏退出测试版。确认退出后按回车开始下一跳。")
                     while running(app):
                         input("测试版仍在运行。请从菜单栏退出测试版，再按回车。")
@@ -391,6 +458,18 @@ def run_trial(output):
             print("回到 TextEdit，用一条新文本直接测试自动粘贴。遇到授权提示时先记录。")
             result = input("记录重启母程序后的结果：").strip()
             add_result(output, f"重启母程序（PID {baseline_host} → {restarted}）", result)
+            if test_identity:
+                input("按回车只重启固定身份助手。")
+                os.kill(identity_pid, signal.SIGTERM)
+                for _ in range(40):
+                    if app_pid(identity, package.IDENTITY_BINARY) is None:
+                        break
+                    time.sleep(0.25)
+                latest = check_trial_identity(output, app, identity, identity_digest)
+                if latest == identity_pid or app_pid(app) != child:
+                    raise RuntimeError("重启身份助手时未观察到预期的 PID 变化。")
+                result = input("验证原配对设备的双向同步，记录是否出现钥匙串提示：").strip()
+                add_result(output, f"重启身份助手（PID {identity_pid} → {latest}）", result)
             print(f"结果已写入 {output / RESULTS}")
         finally:
             server.shutdown()
@@ -398,20 +477,32 @@ def run_trial(output):
 
 
 def main():
+    global APP_NAME, BUNDLE_ID, HOST_NAME, HOST_ID, HOST_SOCKET, DATA_DIR, BUILDS
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("prepare", "run"))
-    parser.add_argument("--output", type=Path, default=REPO / "target/macos-hosted-sparkle-trial")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--identity", action="store_true", help="also exercise TLS identity migration")
     parser.add_argument("--port", type=int, default=48779, help="loopback feed port used by prepare")
     args = parser.parse_args()
     if platform.system() != "Darwin":
         parser.error("This kit builds, signs, and exercises native apps on a Mac.")
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535.")
-    output = args.output.expanduser().resolve()
+    default = "macos-hosted-sparkle-trial"
+    if args.identity:
+        APP_NAME = "RookieClip Identity Trial"
+        BUNDLE_ID = "io.github.rookie502.rookieclip.identity-trial"
+        HOST_NAME = "RookieClip Paste Host Identity Trial"
+        HOST_ID = f"{BUNDLE_ID}.paste"
+        HOST_SOCKET = "rc-paste-id-trial"
+        DATA_DIR = f"Library/Application Support/{APP_NAME}"
+        BUILDS = (1, 2, 3, 4)
+        default = "macos-identity-sparkle-trial"
+    output = (args.output or REPO / "target" / default).expanduser().resolve()
     if args.action == "prepare":
-        prepare(output, args.port)
+        prepare(output, args.port, args.identity)
     else:
-        run_trial(output)
+        run_trial(output, args.identity)
 
 
 if __name__ == "__main__":

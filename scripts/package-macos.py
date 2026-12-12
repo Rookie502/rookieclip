@@ -6,12 +6,14 @@ import base64
 import binascii
 import hashlib
 import json
+import os
 from pathlib import Path
 import plistlib
 import re
 import shutil
 import subprocess
 import tempfile
+from typing import NamedTuple
 from urllib.parse import urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -27,8 +29,21 @@ APP_NAME = "RookieClip"
 DEFAULT_BUNDLE_ID = "io.github.rookie502.rookieclip"
 PASTE_HOST_NAME = "RookieClip Paste Host"
 PASTE_SOCKET = "rookieclip-paste-v1"
+IDENTITY_HOST_NAME = "RookieClip Identity Host"
+IDENTITY_BINARY = "rookieclip-identity-host"
+IDENTITY_PROOF = "io.github.rookie502.rookieclip.identity-proof"
+IDENTITY_DOMAIN = b"RookieClip macOS identity IPC v1\0"
+IDENTITY_SEED = "ROOKIECLIP_MACOS_UPDATE_SEED"
 BRAND_RESOURCES = REPO / "crates" / "daemon" / "resources"
 PASTE_HOST_SOURCE = REPO / "crates/daemon/src/desktop/macos/paste_host.m"
+
+
+class IdentityTemplate(NamedTuple):
+    executable: Path
+    architecture: str
+    socket_name: str
+    seed: str
+    name: str = IDENTITY_HOST_NAME
 
 
 def run(*command):
@@ -85,7 +100,7 @@ def write_checksum(path):
 
 
 def create_app(volume, executable, version, identifier, documents, notices_text, sparkle=None,
-               *, app_name=APP_NAME, plist_overrides=None):
+               *, app_name=APP_NAME, plist_overrides=None, identity=None):
     app = volume / f"{app_name}.app"
     contents = app / "Contents"
     binaries = contents / "MacOS"
@@ -132,6 +147,14 @@ def create_app(volume, executable, version, identifier, documents, notices_text,
             "SURequireSignedFeed": True,
             "SUSignedFeedFailureExpirationInterval": 0,
         }
+    if identity:
+        identity_id = f"{identifier}.identity-host"
+        update_settings.update(identity_settings(identity.name, identity_id, identity.socket_name, public_key))
+        template = create_identity_host(
+            contents / "Helpers", identity.executable, app, identity_id,
+            identity_settings(app_name, identifier, identity.socket_name, public_key),
+            name=identity.name)
+        attest_identity_bundle(identity.architecture, identity.seed, public_key, template, b"H")
     with (contents / "Info.plist").open("wb") as stream:
         plistlib.dump({
             "CFBundleName": app_name,
@@ -147,8 +170,17 @@ def create_app(volume, executable, version, identifier, documents, notices_text,
             **update_settings,
             **(plist_overrides or {}),
         }, stream)
-    for code in (daemon, app):
-        run("codesign", "--force", "--sign", "-", str(code))
+    run("codesign", "--force", "--sign", "-", str(daemon))
+    flags = ()
+    if identity:
+        # Sparkle is loaded from the sealed bundle. Keep hardened runtime's
+        # protections against executable changes and injected DYLD variables.
+        entitlements = volume.parent / "desktop.entitlements"
+        entitlements.write_bytes(plistlib.dumps({"com.apple.security.cs.disable-library-validation": True}))
+        flags = ("--options", "runtime", "--entitlements", str(entitlements))
+    run("codesign", "--force", "--sign", "-", *flags, str(app))
+    if identity:
+        attest_identity_bundle(identity.architecture, identity.seed, public_key, app, b"D")
     (volume / "Applications").symlink_to("/Applications")
     return app
 
@@ -201,6 +233,86 @@ def paste_client_settings(host_name, socket_name):
     }
 
 
+def identity_settings(peer, identifier, socket_name, public_key):
+    return {
+        "RookieClipIdentityPeer": f"{peer}.app",
+        "RookieClipIdentityPeerID": identifier,
+        "RookieClipIdentitySocket": socket_name,
+        "RookieClipIdentityPublicKey": base64.b64decode(public_key, validate=True).hex(),
+    }
+
+
+def create_identity_host(volume, executable, desktop, identifier, peer_settings, *, name=IDENTITY_HOST_NAME):
+    app = volume / f"{name}.app"
+    contents = app / "Contents"
+    binary = contents / "MacOS" / IDENTITY_BINARY
+    binary.parent.mkdir(parents=True)
+    shutil.copy2(executable, binary)
+    resources = contents / "Resources"
+    resources.mkdir()
+    shutil.copy2(REPO / "LICENSE", resources / "LICENSE")
+    icon = next((desktop / "Contents/Resources").glob("*.icns"))
+    shutil.copy2(icon, resources)
+    (contents / "Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleName": name,
+        "CFBundleDisplayName": name,
+        "CFBundleExecutable": IDENTITY_BINARY,
+        "CFBundleIdentifier": identifier,
+        "CFBundleIconFile": icon.name,
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": "1.0",
+        "CFBundleVersion": "1",
+        "LSMinimumSystemVersion": "13.0",
+        "LSUIElement": True,
+        "RookieClipIdentityIsHost": True,
+        **peer_settings,
+    }))
+    run("codesign", "--force", "--sign", "-", "--options", "runtime", str(app))
+    return app
+
+
+def attest_identity_bundle(architecture, seed, public_key, app, role):
+    result = subprocess.run(
+        ["codesign", "--display", "--arch", architecture, "--verbose=4", str(app)],
+        check=True, text=True, stderr=subprocess.PIPE)
+    match = re.search(r"^CDHash=([0-9a-f]{40})$", result.stderr, re.MULTILINE)
+    if not match:
+        raise RuntimeError(f"could not find the signed code hash for {app.name}")
+    message = base64.b64encode(IDENTITY_DOMAIN + role + bytes.fromhex(match[1])).decode()
+    swift = """
+import Foundation
+import CryptoKit
+let env = ProcessInfo.processInfo.environment
+let key = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(base64Encoded: env["ROOKIECLIP_MACOS_UPDATE_SEED"]!)!)
+guard key.publicKey.rawRepresentation.base64EncodedString() == env["RC_IDENTITY_PUBLIC_KEY"]! else { exit(1) }
+print(try key.signature(for: Data(base64Encoded: env["RC_IDENTITY_MESSAGE"]!)!).base64EncodedString())
+"""
+    result = subprocess.run(
+        ["xcrun", "swift", "-"], cwd=REPO, input=swift, text=True, check=True, stdout=subprocess.PIPE,
+        env=dict(os.environ, **{IDENTITY_SEED: seed}, RC_IDENTITY_PUBLIC_KEY=public_key,
+                 RC_IDENTITY_MESSAGE=message))
+    proof = base64.b64decode(result.stdout.strip(), validate=True)
+    if len(proof) != 64:
+        raise RuntimeError(f"invalid identity proof for {app.name}")
+    # Keep the detached proof with the signed app without changing its code hash.
+    run("xattr", "-wx", IDENTITY_PROOF, proof.hex(), str(app))
+    run("codesign", "--verify", "--deep", "--strict", str(app))
+
+
+def identity_proof(app):
+    return bytes.fromhex(run("xattr", "-px", IDENTITY_PROOF, str(app)))
+
+
+def verify_identity_archive(archive, app, helper_name, extracted):
+    run("ditto", "-x", "-k", str(archive), str(extracted))
+    nested = Path("Contents/Helpers") / f"{helper_name}.app"
+    for location in (Path("."), nested):
+        if identity_proof(extracted / app.name / location) != identity_proof(app / location):
+            raise RuntimeError(f"identity proof did not survive packaging {location}")
+
+
+
 def sparkle_settings(args, parser):
     values = (args.sparkle_framework, args.update_feed_url, args.update_public_key, args.build_number)
     if all(value is None for value in values):
@@ -243,6 +355,8 @@ def main():
     parser.add_argument("--update-feed-url")
     parser.add_argument("--update-public-key")
     parser.add_argument("--build-number")
+    parser.add_argument("--identity-host", action="store_true",
+                        help="include the separately installed TLS identity host")
     args = parser.parse_args()
     target = args.target
     if target is None:
@@ -252,6 +366,9 @@ def main():
     if args.installer and not re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", args.bundle_id):
         parser.error("bundle ID must be a reverse-DNS identifier")
     sparkle = sparkle_settings(args, parser)
+    seed = os.environ.pop(IDENTITY_SEED, "")
+    if args.identity_host and (not sparkle or not seed):
+        parser.error(f"--identity-host requires a signed Sparkle build using {IDENTITY_SEED}")
 
     metadata = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1",
                               "--filter-platform", target))
@@ -262,6 +379,10 @@ def main():
     executable = (args.executable or target_dir / target / "release" / PACKAGE).resolve()
     output = (args.output_directory or target_dir / "dist").resolve()
     architecture = MAC_TARGETS[target]
+    identity_executable = target_dir / target / "release" / IDENTITY_BINARY
+    if args.identity_host and (not identity_executable.is_file() or
+                               run("lipo", "-archs", str(identity_executable)) != architecture):
+        parser.error(f"build {IDENTITY_BINARY} for {target} first")
     if not executable.is_file() or not executable.stat().st_mode & 0o111:
         parser.error(f"missing or non-executable release binary: {executable}")
     if run("lipo", "-archs", str(executable)) != architecture:
@@ -294,8 +415,12 @@ def main():
                 bundle_hash = hashlib.sha256(args.bundle_id.encode()).hexdigest()[:12]
                 socket_name = f"rc-paste-{bundle_hash}"
             host_settings = paste_client_settings(PASTE_HOST_NAME, socket_name)
+            identity = None
+            if args.identity_host:
+                bundle_hash = hashlib.sha256(args.bundle_id.encode()).hexdigest()[:12]
+                identity = IdentityTemplate(identity_executable, architecture, f"rc-id-{bundle_hash}", seed)
             app = create_app(volume, executable, version, args.bundle_id, documents, notices_text,
-                             sparkle, plist_overrides=host_settings)
+                             sparkle, plist_overrides=host_settings, identity=identity)
             create_paste_host(volume, architecture, PASTE_HOST_NAME, f"{args.bundle_id}.paste-host",
                               socket_name, app, args.bundle_id)
             disk_image = staging / f"{name}.dmg"
@@ -306,6 +431,8 @@ def main():
                 update_archive = staging / f"{name}.app.zip"
                 run("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent",
                     str(app), str(update_archive))
+                if identity:
+                    verify_identity_archive(update_archive, app, identity.name, staging / "extracted")
                 artifacts.append(update_archive)
         for artifact in artifacts:
             checksum = write_checksum(artifact)

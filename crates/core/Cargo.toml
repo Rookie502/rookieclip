@@ -8,6 +8,14 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 
+[features]
+macos-identity-host = []
+
+[[bin]]
+name = "rookieclip-identity-host"
+path = "src/bin/rookieclip-identity-host.rs"
+required-features = ["macos-identity-host"]
+
 [dependencies]
 image = { version = "=0.25.10", default-features = false, features = ["bmp", "png"] }
 rcgen = { version = "0.13.2", default-features = false, features = ["ring"] }
@@ -26,15 +34,21 @@ cc = "1"
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tracing = { workspace = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_WNet",
     "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",
     "Win32_System_Memory",
     "Win32_System_Ole",
+    "Win32_System_StationsAndDesktops",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }

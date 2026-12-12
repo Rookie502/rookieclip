@@ -35,8 +35,19 @@ def driver(source):
     target = trial.REPO / "target"
     target.mkdir(exist_ok=True)
     (source.parent / "cargo-target").symlink_to(target, target_is_directory=True)
-    trial.replace_once(source / "crates/daemon/src/desktop/macos/desktop.m",
-                       "    return NSApp.isActive && window_for(view).isKeyWindow;", """
+    native = source / "crates/daemon/src/desktop/macos"
+    with (native / "desktop.m").open("a") as out:
+        out.write(Path(__file__).with_name("macos-regression-input.inc").read_text())
+    # Exercise the real socket, caller identity, activation and clipboard
+    # checks. Stop at the permission boundary instead of sending Cmd-V in CI.
+    trial.package.PASTE_HOST_SOURCE = native / "paste_host.m"
+    trial.replace_once(trial.package.PASTE_HOST_SOURCE, "    if (!AXIsProcessTrusted()) {", """
+    NSString *receipt = [NSHomeDirectory() stringByAppendingPathComponent:
+        @"Library/Application Support/RookieClip Identity Trial 2/ci-paste-target"];
+    return [target.bundleIdentifier writeToFile:receipt atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    if (!AXIsProcessTrusted()) {""")
+    trial.replace_once(native / "desktop.m",
+                       "    return owns_keyboard(window_for(view));", """
     static NSTimeInterval nextLog;
     if (NSProcessInfo.processInfo.systemUptime > nextLog) {
         nextLog = NSProcessInfo.processInfo.systemUptime + 1;
@@ -45,18 +56,35 @@ def driver(source):
             getpid(), NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier,
             NSApp.isActive, w.isKeyWindow, w.isVisible, (long)NSApp.activationPolicy);
     }
-    return NSApp.isActive && window_for(view).isKeyWindow;""")
+    return owns_keyboard(window_for(view));""")
     trial.replace_once(source / "crates/daemon/src/desktop.rs", "        ui.tick();", '''
         ui.tick();
         let control = std::path::Path::new(std::env!("HOME"))
             .join("Library/Application Support/RookieClip Identity Trial 2/ci-request");
         if let Ok(command) = std::fs::read_to_string(&control) {
+            unsafe extern "C" { fn rc_trial_input(action: i32) -> bool; }
+            let input = |action| unsafe { rc_trial_input(action) };
+            let panel = &ui.panes[QUICK].view;
             match command.as_str() {
                 "reader" if ui.capture_ready.load(Ordering::Acquire) => (),
                 "idle" if updater.as_ref().is_some_and(|u| u.status().can_check()) => (),
                 "check" => ui.action(UiAction::CheckUpdate),
                 "settings" => ui.tray_command(workspace::TrayCommand::Settings),
-                "close" => ui.action(UiAction::Close(HISTORY)),
+                "textedit" if input(0) => (),
+                "finder" if input(1) => (),
+                "history-ready" if ui.recent.first().is_some_and(|r| r.content.text == "RookieClip recent item") => (),
+                "hotkey" if input(0) && ui.hotkey_ready => ui.platform_event(workspace::Event::Hotkey),
+                "panel" if panel.visible() && platform::is_active(panel.handle())
+                    && ui.panes[QUICK].rows.len() >= 2 => (),
+                "cmd-w" if input(3) => (),
+                "red-close" if input(2) => (),
+                "closed" if !ui.panes[HISTORY].view.visible() && ui.shell.has_tray() => (),
+                "down" if input(4) => (),
+                "up" if input(5) => (),
+                "enter" if input(6) => (),
+                "first" if panel.selection() == Some(0) => (),
+                "second" if panel.selection() == Some(1) => (),
+                "restored" if !panel.visible() && ui.restoring.is_none() && input(0) => (),
                 "active" if ui.manager.get_section() == 2 &&
                     platform::is_active(ui.panes[HISTORY].view.handle()) => (),
                 _ => return,
@@ -148,15 +176,41 @@ def exercise(config):
     for attempt in range(2):
         if attempt:
             trial.run("/usr/bin/open", "-a", "Finder")
-            time.sleep(1)
+            command("finder")
         command("settings")
         try:
             command("active")
             time.sleep(0.5)
         finally:
             trial.run("/usr/sbin/screencapture", "-x", str(report / f"settings-{attempt}.png"))
-    command("close")
-    print("PASS upgrade, migration, rollback, history and settings activation")
+    command("cmd-w")
+    command("closed")
+    command("settings")
+    command("active")
+    command("red-close")
+    command("closed")
+
+    # The two most recent entries have a known order. Select the second
+    # with the arrow keys and check both the clipboard and the helper's target.
+    first, second = "RookieClip recent item", "RookieClip selected item"
+    for text in (second, first):
+        trial.run("/usr/bin/pbcopy", input_text=text)
+        wait(text, lambda: captured(text))
+    command("history-ready")
+    document = output / "focus.txt"
+    document.write_text("RookieClip keyboard test")
+    trial.run("/usr/bin/open", "-a", "TextEdit", str(document))
+    command("textedit")
+    command("hotkey")
+    command("panel")
+    trial.run("/usr/sbin/screencapture", "-x", str(report / "quick.png"))
+    for action in ("first", "down", "second", "up", "first", "down", "second", "enter", "restored"):
+        command(action)
+    if trial.run("/usr/bin/pbpaste", capture=True) != second:
+        raise RuntimeError("Return did not copy the selected row")
+    if (support / "ci-paste-target").read_text() != "com.apple.TextEdit":
+        raise RuntimeError("The helper did not validate the original TextEdit target")
+    print("PASS keyboard selection, TextEdit focus restoration and paste request (no AX injection)")
 
 
 def main():

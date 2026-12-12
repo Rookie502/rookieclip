@@ -124,8 +124,9 @@ impl View {
         self.apply_show(self.handle(), active);
         #[cfg(target_os = "macos")]
         {
+            // The Mac tick configures the native quick toolbar and window
+            // style before finish_show requests keyboard focus.
             self.pending_show.set(Some(active));
-            self.finish_show();
         }
     }
 

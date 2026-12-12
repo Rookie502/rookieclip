@@ -9,10 +9,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::{
-    macos as native,
-    platform::{self, WindowHandle},
-};
+use super::{macos as native, platform::WindowHandle};
 
 #[derive(Clone, Copy)]
 pub(in crate::desktop) struct Target {
@@ -43,10 +40,6 @@ impl Target {
             unsafe { native::rc_desktop_restore(self.pid, self.window) };
         }
     }
-}
-
-pub(in crate::desktop) fn activate_panel(window: WindowHandle, _: Option<Target>) {
-    platform::activate(window);
 }
 
 pub(in crate::desktop) fn different_foreground(

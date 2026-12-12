@@ -1117,9 +1117,11 @@ impl Desktop {
         self.target = None;
         self.dismiss();
         self.open_section(section);
+        #[cfg(windows)]
         let target = Target::foreground();
         let view = &self.panes[HISTORY].view;
         view.show(true);
+        #[cfg(windows)]
         focus::activate_panel(view.handle(), target);
     }
 
@@ -1189,6 +1191,7 @@ impl Desktop {
             } else {
                 let view = &self.panes[QUICK].view;
                 view.show(true);
+                #[cfg(windows)]
                 focus::activate_panel(quick, current);
             }
             return;
@@ -1208,6 +1211,7 @@ impl Desktop {
         #[cfg(windows)]
         platform::position_quick(pane.view.window(), self.quick_size);
         pane.view.show(true);
+        #[cfg(windows)]
         let hwnd = pane.view.handle();
         #[cfg(windows)]
         if hwnd != self.quick_frame {
@@ -1221,6 +1225,7 @@ impl Desktop {
             self.quick_needs_position = true;
             self.place_quick_when_ready();
         }
+        #[cfg(windows)]
         focus::activate_panel(hwnd, current);
         if let Some(clipboard_sequence) = clipboard_sequence {
             self.queue_write(

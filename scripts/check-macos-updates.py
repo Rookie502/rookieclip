@@ -32,7 +32,9 @@ def driver(source):
     # Only the throwaway build gets this input adapter. Exercise the same
     # actions as the menu and settings page, without requiring Accessibility.
     # Keep Cargo dependencies in the runner's cache across trial builds.
-    (source.parent / "cargo-target").symlink_to(trial.REPO / "target", target_is_directory=True)
+    target = trial.REPO / "target"
+    target.mkdir(exist_ok=True)
+    (source.parent / "cargo-target").symlink_to(target, target_is_directory=True)
     trial.replace_once(source / "crates/daemon/src/desktop/macos/desktop.m",
                        "    return NSApp.isActive && window_for(view).isKeyWindow;", """
     static NSTimeInterval nextLog;
@@ -148,9 +150,11 @@ def exercise(config):
             trial.run("/usr/bin/open", "-a", "Finder")
             time.sleep(1)
         command("settings")
-        time.sleep(0.5)
-        trial.run("/usr/sbin/screencapture", "-x", str(report / f"settings-{attempt}.png"))
-        command("active")
+        try:
+            command("active")
+            time.sleep(0.5)
+        finally:
+            trial.run("/usr/sbin/screencapture", "-x", str(report / f"settings-{attempt}.png"))
     command("close")
     print("PASS upgrade, migration, rollback, history and settings activation")
 

@@ -236,8 +236,8 @@ jobs:
             test ! -e "$smoke/volume/RookieClip Identity Host.app"
             template="$app/Contents/Helpers/RookieClip Identity Host.app"
             codesign --verify --deep --strict "$template"
-            test -n "$(xattr -px io.github.rookie502.rookieclip.identity-proof "$template")"
-            test -n "$(xattr -px io.github.rookie502.rookieclip.identity-proof "$app")"
+            test -n "$(xattr -px io.github.rookie502.rookieclip.identity-proof "$template/Contents/Info.plist")"
+            test -n "$(xattr -px io.github.rookie502.rookieclip.identity-proof "$app/Contents/Info.plist")"
           fi
           hdiutil detach "$smoke/volume"
           plutil -lint "$app/Contents/Info.plist"
@@ -320,8 +320,8 @@ jobs:
             "$desktop" --check-sync-identity
             identity="$HOME/Library/Application Support/RookieClip/Helpers/RookieClip Identity Host.app"
             codesign --verify --deep --strict "$identity"
-            cmp <(xattr -px io.github.rookie502.rookieclip.identity-proof "$template") \
-                <(xattr -px io.github.rookie502.rookieclip.identity-proof "$identity")
+            cmp <(xattr -px io.github.rookie502.rookieclip.identity-proof "$template/Contents/Info.plist") \
+                <(xattr -px io.github.rookie502.rookieclip.identity-proof "$identity/Contents/Info.plist")
             identity_executable="$identity/Contents/MacOS/rookieclip-identity-host"
             identity_pid="$(pgrep -fx "$identity_executable")"
             kill "$identity_pid"

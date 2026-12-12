@@ -59,7 +59,7 @@ bool rc_identity_config(int part, char *value, size_t size) {
 }
 
 static bool readProof(NSURL *url, uint8_t *proof, size_t size) {
-    const char *path = url.fileSystemRepresentation;
+    const char *path = [url URLByAppendingPathComponent:@"Contents/Info.plist"].fileSystemRepresentation;
     return path && getxattr(path, "io.github.rookie502.rookieclip.identity-proof",
                            proof, size, 0, XATTR_NOFOLLOW) == (ssize_t)size;
 }

@@ -295,13 +295,14 @@ print(try key.signature(for: Data(base64Encoded: env["RC_IDENTITY_MESSAGE"]!)!).
     proof = base64.b64decode(result.stdout.strip(), validate=True)
     if len(proof) != 64:
         raise RuntimeError(f"invalid identity proof for {app.name}")
-    # Keep the detached proof with the signed app without changing its code hash.
-    run("xattr", "-wx", IDENTITY_PROOF, proof.hex(), str(app))
+    # ditto can drop attributes on the archive root. Attach the detached
+    # signature to a regular file so it travels in the AppleDouble metadata.
+    run("xattr", "-wx", IDENTITY_PROOF, proof.hex(), str(app / "Contents/Info.plist"))
     run("codesign", "--verify", "--deep", "--strict", str(app))
 
 
 def identity_proof(app):
-    return bytes.fromhex(run("xattr", "-px", IDENTITY_PROOF, str(app)))
+    return bytes.fromhex(run("xattr", "-px", IDENTITY_PROOF, str(app / "Contents/Info.plist")))
 
 
 def verify_identity_archive(archive, app, helper_name, extracted):

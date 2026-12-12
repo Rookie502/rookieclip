@@ -8,13 +8,24 @@ on:
       - 'scripts/*macos*'
       - 'Cargo.*'
       - '.github/workflows/macos-regression.yml'
+  workflow_call:
+    inputs:
+      candidate:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+      previous:
+        required: true
+        type: string
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: mac-update-${{ github.ref }}
+  group: mac-update-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -35,6 +46,13 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
+      - name: Check out the reproducible candidate commit
+        if: inputs.candidate
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+          VERSION: ${{ inputs.version }}
+          PREVIOUS: ${{ inputs.previous }}
+        run: python -B scripts/prerelease.py checkout
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin

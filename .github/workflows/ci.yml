@@ -4,6 +4,26 @@ on:
   push:
     branches: [main, refactor/slint-ui]
   pull_request:
+  workflow_call:
+    inputs:
+      candidate:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+      previous:
+        required: true
+        type: string
+      windows_installer:
+        required: true
+        type: boolean
+      macos_updates:
+        required: true
+        type: boolean
+    secrets:
+      ROOKIECLIP_MACOS_UPDATE_SEED:
+        required: true
   workflow_dispatch:
     inputs:
       windows_installer:
@@ -26,6 +46,20 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        if: inputs.candidate
+        with:
+          python-version: '3.13'
+      - name: Check out the reproducible candidate commit
+        if: inputs.candidate
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+          VERSION: ${{ inputs.version }}
+          PREVIOUS: ${{ inputs.previous }}
+        run: python -B scripts/prerelease.py checkout
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -50,6 +84,20 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        if: inputs.candidate
+        with:
+          python-version: '3.13'
+      - name: Check out the reproducible candidate commit
+        if: inputs.candidate
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+          VERSION: ${{ inputs.version }}
+          PREVIOUS: ${{ inputs.previous }}
+        run: python -B scripts/prerelease.py checkout
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -77,6 +125,20 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        if: inputs.candidate
+        with:
+          python-version: '3.13'
+      - name: Check out the reproducible candidate commit
+        if: inputs.candidate
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+          VERSION: ${{ inputs.version }}
+          PREVIOUS: ${{ inputs.previous }}
+        run: python -B scripts/prerelease.py checkout
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -154,6 +216,20 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        if: inputs.candidate
+        with:
+          python-version: '3.13'
+      - name: Check out the reproducible candidate commit
+        if: inputs.candidate
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+          VERSION: ${{ inputs.version }}
+          PREVIOUS: ${{ inputs.previous }}
+        run: python -B scripts/prerelease.py checkout
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -186,6 +262,20 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        if: inputs.candidate
+        with:
+          python-version: '3.13'
+      - name: Check out the reproducible candidate commit
+        if: inputs.candidate
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+          VERSION: ${{ inputs.version }}
+          PREVIOUS: ${{ inputs.previous }}
+        run: python -B scripts/prerelease.py checkout
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

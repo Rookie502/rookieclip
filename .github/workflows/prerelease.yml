@@ -1,0 +1,163 @@
+name: One-click pre-release
+
+on:
+  push:
+    branches: [codex/prerelease-pipeline]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish to GitHub and update client feeds (off = rehearsal only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: rookieclip-prerelease
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.plan.outputs.commit }}
+      version: ${{ steps.plan.outputs.version }}
+      previous: ${{ steps.plan.outputs.previous }}
+      tag: ${{ steps.plan.outputs.tag }}
+      name: ${{ steps.plan.outputs.name }}
+      reuse: ${{ steps.plan.outputs.reuse }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check release logic
+        run: |
+          python3 -B scripts/test-update-versions.py
+          python3 -B scripts/test-prerelease.py
+      - name: Resolve channel, version, commit and matching verified build
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/prerelease.py plan
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.reuse == ''
+    uses: ./.github/workflows/ci.yml
+    with:
+      candidate: ${{ needs.plan.outputs.commit }}
+      version: ${{ needs.plan.outputs.version }}
+      previous: ${{ needs.plan.outputs.previous }}
+      windows_installer: true
+      macos_updates: true
+    secrets:
+      ROOKIECLIP_MACOS_UPDATE_SEED: ${{ secrets.ROOKIECLIP_MACOS_UPDATE_SEED }}
+
+  regression:
+    needs: plan
+    if: needs.plan.outputs.reuse == ''
+    uses: ./.github/workflows/macos-regression.yml
+    with:
+      candidate: ${{ needs.plan.outputs.commit }}
+      version: ${{ needs.plan.outputs.version }}
+      previous: ${{ needs.plan.outputs.previous }}
+
+  assemble:
+    needs: [plan, build, regression]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: macos-preview
+          path: feeds
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: rookieclip-*
+          path: builds
+      - name: Validate signed packages and generate release inventory
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: ${{ needs.plan.outputs.name }}
+        run: python3 -B scripts/prerelease.py assemble
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ needs.plan.outputs.name }}
+          path: candidate/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  verify:
+    needs: [plan, assemble]
+    if: >-
+      always() && !cancelled() && needs.plan.result == 'success' &&
+      (needs.assemble.result == 'success' ||
+       (needs.assemble.result == 'skipped' && needs.plan.outputs.reuse != ''))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: macos-preview
+          path: feeds
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: ${{ needs.plan.outputs.name }}
+          path: candidate
+          run-id: ${{ needs.plan.outputs.reuse || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Recheck release inventory against Git, signatures and baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: ${{ needs.plan.outputs.name }}
+          BUILD_RUN: ${{ needs.plan.outputs.reuse || github.run_id }}
+        run: python3 -B scripts/prerelease.py verify
+
+  publish:
+    needs: [plan, verify]
+    if: >-
+      always() && !cancelled() && needs.verify.result == 'success' &&
+      github.event_name == 'workflow_dispatch' && inputs.publish == true &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          ref: macos-preview
+          path: feeds
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: ${{ needs.plan.outputs.name }}
+          path: candidate
+          run-id: ${{ needs.plan.outputs.reuse || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Advance main and tag atomically, verify draft before making public
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: ${{ needs.plan.outputs.name }}
+          BUILD_RUN: ${{ needs.plan.outputs.reuse || github.run_id }}
+          PUBLISH: ${{ inputs.publish }}
+        run: python3 -B scripts/prerelease.py publish
+
+  promote:
+    needs: [plan, publish]
+    if: always() && !cancelled() && needs.publish.result == 'success'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/update-feeds.yml
+    with:
+      tag: ${{ needs.plan.outputs.tag }}

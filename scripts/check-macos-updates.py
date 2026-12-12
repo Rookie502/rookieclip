@@ -30,12 +30,16 @@ port = 48779
 def driver(source):
     # Only the throwaway build gets this input adapter. Exercise the same
     # actions as the menu and settings page, without requiring Accessibility.
+    # Keep Cargo dependencies in the runner's cache across trial builds.
+    (source.parent / "cargo-target").symlink_to(trial.REPO / "target", target_is_directory=True)
     trial.replace_once(source / "crates/daemon/src/desktop.rs", "        ui.tick();", '''
         ui.tick();
         let control = std::path::Path::new(std::env!("HOME"))
             .join("Library/Application Support/RookieClip Identity Trial 2/ci-request");
         if let Ok(command) = std::fs::read_to_string(&control) {
             match command.as_str() {
+                "reader" if ui.capture_ready.load(Ordering::Acquire) => (),
+                "idle" if updater.as_ref().is_some_and(|u| u.status().can_check()) => (),
                 "check" => ui.action(UiAction::CheckUpdate),
                 "settings" => ui.tray_command(workspace::TrayCommand::Settings),
                 "close" => ui.action(UiAction::Close(HISTORY)),
@@ -98,11 +102,13 @@ def exercise(config):
     trial.run("/usr/bin/open", "-g", str(launcher), "--args", "--panel")
     child = wait("legacy desktop", lambda: trial.app_pid(launcher))
     wait("profile", lambda: (support / "history.sqlite3").exists())
+    command("reader")
     marker = "RookieClip CI legacy baseline"
     trial.run("/usr/bin/pbcopy", input_text=marker)
     wait("legacy clipboard", lambda: captured(marker), 25)
     fixed = None
     for number in (2, 3, 4):
+        command("idle")
         publish(number)
         command("check")
         state = wait(trial.trial_version(number), lambda: ready(number, child))
@@ -115,6 +121,7 @@ def exercise(config):
         if trial.installed_build(desktop, config["public_key"]) != number or not captured(marker):
             raise RuntimeError("Desktop build or history mismatch")
         trial.run("/usr/bin/codesign", "--verify", "--deep", "--strict", str(desktop))
+    command("idle")
     publish("failure")
     command("check")
     trial.probe_handoff(report, runtime, desktop, child)

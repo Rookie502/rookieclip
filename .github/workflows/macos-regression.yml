@@ -41,6 +41,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: mac-update-regression
+          cache-on-failure: true
       - name: Verify version ordering
         run: python3 -B scripts/test-update-versions.py
       - name: Build, sign and run isolated Sparkle trials

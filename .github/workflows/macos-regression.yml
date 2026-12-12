@@ -49,17 +49,17 @@ jobs:
           TRIAL_RUNNER: ${{ runner.environment }}
         run: |
           set -eo pipefail
-          mkdir -p target/regression-report
-          python3 -Bu scripts/check-macos-updates.py 2>&1 | tee target/regression-report/run.log
+          mkdir -p "$RUNNER_TEMP/regression-report"
+          python3 -Bu scripts/check-macos-updates.py 2>&1 | tee "$RUNNER_TEMP/regression-report"/run.log
       - name: Collect Mac update diagnostics
         if: always()
         run: |
-          mkdir -p target/regression-report
-          /usr/bin/log show --last 20m --style compact --predicate 'process == "rookieclip-daemon" OR process == "rookieclip-launcher" OR subsystem == "org.sparkle-project.Sparkle"' > target/regression-report/sparkle.log || true
-          find "$HOME/Library/Logs/DiagnosticReports" -name 'rookieclip-*.ips' -exec cp {} target/regression-report/ \; || true
+          mkdir -p "$RUNNER_TEMP/regression-report"
+          /usr/bin/log show --last 20m --style compact --predicate 'process == "rookieclip-daemon" OR process == "rookieclip-launcher" OR subsystem == "org.sparkle-project.Sparkle"' > "$RUNNER_TEMP/regression-report"/sparkle.log || true
+          find "$HOME/Library/Logs/DiagnosticReports" -name 'rookieclip-*.ips' -exec cp {} "$RUNNER_TEMP/regression-report"/ \; || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: mac-update-regression
-          path: target/regression-report/
+          path: ${{ runner.temp }}/regression-report/
           retention-days: 7

@@ -16,8 +16,9 @@ spec = importlib.util.spec_from_file_location("trial", Path(__file__).with_name(
 trial = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(trial)
 trial.configure_identity()
-report = trial.REPO / "target/regression-report"
-output = trial.REPO / "target/regression-trial"
+scratch = Path(os.getenv("RUNNER_TEMP", "/tmp"))
+report = scratch / "regression-report"
+output = scratch / "regression-trial"
 support = Path.home() / trial.DATA_DIR
 runtime = support / "Desktop"
 launcher = Path.home() / "Applications" / f"{trial.APP_NAME}.app"

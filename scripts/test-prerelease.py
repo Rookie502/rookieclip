@@ -2,7 +2,7 @@
 import os
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, call
 
 import prerelease as release
 
@@ -61,6 +61,41 @@ class Tests(unittest.TestCase):
             self.assertFalse(release.reuse(data))
             row["event"], row["conclusion"] = "push", "failure"
             self.assertFalse(release.reuse(data))
+
+    def test_simulated_promotion_never_publishes_a_bad_draft(self):
+        data = dict(tag="v1.2.3-beta.7", previous="1.2.3-beta.6", source="a"*40, commit="b"*40)
+        record = dict(assets={"asset": dict(sha256="a"*64, size=123)})
+        for changed in (None, "digest", "tag", "draft", "source"):
+            asset = dict(name="asset", size=123, state="uploaded", digest="sha256:"+"a"*64)
+            draft = dict(tag_name=data["tag"], id=1, draft=True, prerelease=True,
+                         target_commitish=data["commit"], assets=[asset])
+            if changed == "digest":
+                asset["digest"] = "sha256:"+"0"*64
+            if changed == "draft":
+                draft["target_commitish"] = data["source"]
+            def ref(sha):
+                return {"object": {"sha": sha}}
+
+            head = ref(data["source"])
+            commit = ref(data["commit"])
+            wrong = ref("0"*40)
+            responses = [
+                wrong if changed == "source" else head, commit, commit, [draft], draft,
+                wrong if changed == "tag" else commit,
+                dict(draft, draft=False, published_at="now", html_url="mock://verified"),
+            ]
+            with patch.dict(os.environ, GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="workflow_dispatch",
+                            PUBLISH="true"), patch.object(release, "api", side_effect=responses), \
+                    patch.object(release, "checkout"), patch.object(release, "run") as command, \
+                    patch.object(release, "ASSETS") as assets:
+                assets.iterdir.return_value = [Path("asset")]
+                if changed:
+                    with self.assertRaises(ValueError):
+                        release.publish(data, record)
+                else:
+                    release.publish(data, record)
+                publish = call("gh", "release", "edit", data["tag"], "--draft=false", "--prerelease", "--latest=false")
+                self.assertEqual(publish in command.call_args_list, changed is None)
 
     def test_publication_requires_explicit_main_dispatch(self):
         for ref, event, flag in [("refs/heads/main", "push", "true"),

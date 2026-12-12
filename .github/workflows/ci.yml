@@ -151,6 +151,17 @@ jobs:
       - name: Build release
         run: cargo build --workspace --release --locked --target x86_64-pc-windows-msvc
 
+      - name: Check the packaged desktop version
+        if: inputs.candidate
+        shell: pwsh
+        env:
+          EXPECTED_VERSION: ${{ inputs.version }}
+        run: |
+          $actual = & ./target/x86_64-pc-windows-msvc/release/rookieclip-daemon.exe --version
+          if ($LASTEXITCODE -ne 0 -or $actual -ne "rookieclip-daemon $env:EXPECTED_VERSION") {
+            throw "Unexpected desktop version $actual"
+          }
+
       - name: Exercise the Windows desktop in an isolated profile
         shell: pwsh
         run: |

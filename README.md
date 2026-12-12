@@ -109,7 +109,27 @@ python3 scripts/package-macos.py --target "$target" --installer \
 
 用 Sparkle 工具签署生成的 `.app.zip` 和 appcast，然后将二者放在配置的发布地址。每个架构使用自己的 appcast。桌面子程序默认每六小时检查更新。在「关于」可以立即检查，也能选择 1、3、6 或 24 小时，或输入 60–10080 分钟作为自动检查间隔。下载完成后会在窗口关闭、剪贴板空闲时静默切换。Sparkle 替换桌面应用，已经部署的身份助手和粘贴母程序保留原文件。在接入公开发布前，用正式打包产物连续升级两个版本，确认辅助功能、登录项和配对钥匙串。
 
-发布 beta 和正式版时，为 CI 启用 `windows_installer` 和 `macos_updates`，沿用原包 ID、Windows 的 `win-preview` 文件名及同一个 `ROOKIECLIP_MACOS_UPDATE_SEED`。正式版使用无预发行后缀的 Cargo 版本和对应的 Git 标签，例如 `0.1.0` 与 `v0.1.0`。先在草稿附上 Windows 清单及其引用的包、两个架构的签名 appcast 和桌面更新包，再公开 Release。
+### 一键预发布
+
+在 [One-click pre-release](https://github.com/Rookie502/rookieclip/actions/workflows/prerelease.yml) 选择 `main` 并点击 Run workflow。默认只演练。明确勾选 `publish` 才会写入主分支、标签、GitHub 预发布和更新源。推送到 `codex/prerelease-pipeline` 只触发演练。
+
+```sh
+# 只演练
+gh workflow run prerelease.yml --ref main -f publish=false
+
+# 确认要发布时使用
+gh workflow run prerelease.yml --ref main -f publish=true
+```
+
+工作流从 Cargo 和已发布版本推算下一版，校验 Windows 全量基线。当前版本已发布时递增预发布序号，正式版后默认进入下个补丁版的 beta.1。若仓库已准备更高的预发布版本，则使用该版本。可提前写好 `docs/releases/v<版本>.md`，否则自动生成对比链接。
+
+各平台从同一个源码提交生成相同的候选提交，构建前核对 SHA。演练不推送候选提交。Windows、Mac 双架构、Linux 核心测试和 Mac 升级回归必须通过，之后才会保存带 `manifest.json` 的候选产物。14 天内再次运行时，仅复用同一仓库、同一工作流、同一提交且计划匹配的成功产物。工作流会重新校验版本、签名、公钥、基线和文件摘要。缺少有效产物时重新构建。
+
+发布时主分支必须仍是原提交。工作流一次性推送版本提交和标签，草稿文件与清单完全一致才公开，再调用更新源工作流。若上传中断且标签已存在，工作流会阻止覆盖。先核对已推送的标签、草稿及原任务清单，勿直接改标签。若只需重试已公开版本的频道同步，可运行下述更新源工作流。
+
+### 正式版与手动打包
+
+手动构建时，为 CI 启用 `windows_installer` 和 `macos_updates`，沿用原包 ID、Windows 的 `win-preview` 文件名及同一个 `ROOKIECLIP_MACOS_UPDATE_SEED`。正式版使用无预发行后缀的 Cargo 版本和对应的 Git 标签，例如 `0.1.0` 与 `v0.1.0`。先在草稿附上 Windows 清单及其引用的包、两个架构的签名 appcast 和桌面更新包，再公开 Release。
 
 默认分支上的 `Publish update feeds` 工作流响应 GitHub Release 发布事件。它核对 Windows 文件摘要、Mac 双架构签名和包内更新地址，正式版设为 Latest，再一次性更新 `macos-preview` 分支的两份清单并核对公开地址。若使用 Actions 内置的 `GITHUB_TOKEN` 发布导致事件未触发，或需要重试，可在 Actions 中用同一个标签手动调度该工作流。重复执行会核对已有文件，拒绝回退到较旧的构建号。
 

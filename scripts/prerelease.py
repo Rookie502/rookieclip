@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import xml.etree.ElementTree as XML
 import zipfile
 
 
@@ -166,7 +167,7 @@ def reuse(data):
     endpoint = f"actions/runs?head_sha={data['source']}&status=success&per_page=100"
     for row in api(endpoint)["workflow_runs"]:
         if (row["head_sha"] != data["source"] or row["path"] != WORKFLOW
-                or row["head_repository"]["full_name"] != REPO or row["conclusion"] != "success"
+                or (row["head_repository"] or {}).get("full_name") != REPO or row["conclusion"] != "success"
                 or row["event"] not in ("workflow_dispatch", "push")
                 or row["head_branch"] not in ("main", "codex/prerelease-pipeline")):
             continue
@@ -232,11 +233,15 @@ def validate(root, data):
     require(digest(old) == data["baseline_sha256"], "Wrong delta baseline")
     with zipfile.ZipFile(root / f"rookieclip-{tag}-windows-x64.zip") as portable, \
             zipfile.ZipFile(root / f"{PACKAGE}-{tag[1:]}-win-preview-full.nupkg") as full:
+        metadata = XML.fromstring(full.read(f"{PACKAGE}.nuspec")).find("{*}metadata")
+        for field, value in {"id": PACKAGE, "version": tag[1:], "channel": data["channel"],
+                             "mainExe": "RookieClip.exe"}.items():
+            require(metadata.findtext("{*}" + field) == value, f"Wrong Windows package {field}")
         for exe in ("RookieClip.exe", "rookieclip-daemon.exe"):
             matches = [n for n in full.namelist() if n.endswith("/" + exe)]
             require(len(matches) == 1 and full.read(matches[0]) == portable.read(exe), "Windows binary mismatch")
     for arch in feeds.ARCHES:
-        build, xml = feeds.validate_mac(root, data["repository"], tag, arch, False)
+        build, _ = feeds.validate_mac(root, data["repository"], tag, arch, False)
         require(str(build) == data["build"], "Unexpected Sparkle build")
         old_feed = feeds.parse_feed((Path("feeds") / f"appcast-{arch}.xml").read_bytes())
         require(int(old_feed.findtext(f"{{{feeds.NS}}}version")) < build, "Non-increasing Sparkle build")
@@ -285,10 +290,24 @@ def publish(data, record):
     release = api(f"releases/{drafts[0]['id']}")
     require(release["draft"] and release["prerelease"] and release["target_commitish"] == commit,
             "Draft or SHA mismatch")
-    remote = {asset["name"]: {"sha256": asset["digest"].removeprefix("sha256:"), "size": asset["size"]}
-              for asset in release["assets"] if asset["state"] == "uploaded"}
-    require(remote == record["assets"] and len(remote) == len(release["assets"]), "Draft assets disagree")
+    verify_upload(release, record)
+    require(api(f"git/ref/tags/{tag}")["object"]["sha"] == commit, "Tag changed during upload")
     run("gh", "release", "edit", tag, "--draft=false", "--prerelease", "--latest=false")
+    public = api(f"releases/{release['id']}")
+    require(public["tag_name"] == tag and not public["draft"] and public["prerelease"]
+            and public["published_at"], "Pre-release was not published")
+    verify_upload(public, record)
+    print(public["html_url"])
+
+
+def verify_upload(release, record):
+    uploaded = {}
+    for asset in release["assets"]:
+        require(asset["state"] == "uploaded", "Incomplete upload")
+        uploaded[asset["name"]] = dict(sha256=(asset["digest"] or "").removeprefix("sha256:"),
+                                       size=asset["size"])
+    require(uploaded == record["assets"] and len(uploaded) == len(release["assets"]),
+            "Uploaded assets disagree with verified candidate")
 
 
 def main(action):

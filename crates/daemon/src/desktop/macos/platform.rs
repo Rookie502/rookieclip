@@ -93,6 +93,10 @@ pub(in crate::desktop) fn confirm(
     shown
 }
 
+pub(in crate::desktop) fn blocks_update(window: WindowHandle) -> bool {
+    unsafe { native::rc_desktop_blocks_update(window.0) }
+}
+
 pub(in crate::desktop) fn visible(window: WindowHandle) -> bool {
     unsafe { native::rc_desktop_visible(window.0) }
 }

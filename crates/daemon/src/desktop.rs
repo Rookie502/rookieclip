@@ -48,7 +48,10 @@ const QUICK: usize = 1;
 const PREVIEW_LIMIT: u32 = 50;
 const REFRESH: Duration = Duration::from_secs(1);
 const SEARCH_DELAY: Duration = Duration::from_millis(120);
+#[cfg(windows)]
 const RESTORE_INTERVAL: Duration = Duration::from_millis(50);
+#[cfg(target_os = "macos")]
+const RESTORE_INTERVAL: Duration = Duration::from_millis(150);
 const QUICK_DEFAULT: (i32, i32) = (408, 552);
 
 pub(super) fn run(
@@ -56,6 +59,19 @@ pub(super) fn run(
     networked: bool,
     launch: Launch,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    let mut report_ready = {
+        match unsafe { macos::rc_resident_start(launch == Launch::Hidden, networked) } {
+            1 => return Ok(()),
+            0 => {}
+            _ => return Err(io::Error::other("无法启动 RookieClip 桌面程序").into()),
+        }
+        let hosted = unsafe { macos::rc_resident_worker() };
+        if hosted && path.is_file() && unsafe { macos::rc_resident_probing() } {
+            History::check_update_schema(&path)?;
+        }
+        hosted
+    };
     #[cfg(windows)]
     let mut probe = rookieclip_daemon::handoff::Probe::from_env().map(|probe| (probe, false));
     #[cfg(windows)]
@@ -91,6 +107,13 @@ pub(super) fn run(
         .clone()
         .unwrap_or_else(|| initial.hotkey.clone());
     let _ = parse_hotkey(&hotkey)?;
+    #[cfg(windows)]
+    let exit_probe = probe
+        .as_ref()
+        .is_some_and(|(probe, _)| probe.exit_after_update());
+    #[cfg(windows)]
+    let mut shell = workspace::Shell::new(exit_probe)?;
+    #[cfg(target_os = "macos")]
     let mut shell = workspace::Shell::new()?;
     shell.set_private_mode(initial.private_mode);
     let manager = ManagerWindow::new()?;
@@ -250,9 +273,11 @@ pub(super) fn run(
         },
     };
     #[cfg(windows)]
-    let updater = Rc::new(RefCell::new(crate::updates::start(
-        ui.applied.update_check_minutes,
-    )));
+    let updater = Rc::new(RefCell::new(if exit_probe {
+        None
+    } else {
+        crate::updates::start(ui.applied.update_check_minutes)
+    }));
     #[cfg(windows)]
     if probe.is_none() && updater.borrow().is_some() && ui.applied.start_on_login {
         if let Err(error) = prefs::set_startup(&ui.applied) {
@@ -271,6 +296,8 @@ pub(super) fn run(
     let mut needs_layout = rookieclip_daemon::resident::needs_layout_migration();
     #[cfg(target_os = "macos")]
     let updater = macos_updates::Updater::start(ui.applied.update_check_minutes);
+    #[cfg(target_os = "macos")]
+    let mut next_wait_log = Instant::now();
     let mut quiet = QuietPeriod::default();
     let mut restart = None;
     let mut last_update_status = None;
@@ -288,6 +315,12 @@ pub(super) fn run(
             let Some(open_quick) = handoff.released() else {
                 return;
             };
+            if exit_probe {
+                if handoff.accepted().is_ok() {
+                    let _ = slint::quit_event_loop();
+                }
+                return;
+            }
             let (registered, succeeded) =
                 register_startup_hotkey(&mut ui.shell, &hotkey, !ui.override_hotkey);
             ui.hotkey_ready = succeeded;
@@ -301,6 +334,16 @@ pub(super) fn run(
                 launch = Some(Launch::Quick);
             }
             probe = None;
+        }
+        #[cfg(target_os = "macos")]
+        if report_ready
+            && ui.capture_ready.load(Ordering::Acquire)
+            && unsafe { macos::rc_resident_ready() }
+        {
+            report_ready = false;
+            if ui.applied.start_on_login {
+                let _ = prefs::set_startup(&ui.applied);
+            }
         }
         match launch.take() {
             Some(Launch::Quick) => ui.open_quick(QuickOpen::Show),
@@ -361,7 +404,14 @@ pub(super) fn run(
         let ready_to_switch = ready || needs_layout;
         #[cfg(target_os = "macos")]
         let ready_to_switch = ready;
-        let sequence = (ready_to_switch && ui.update_idle()).then(clipboard::sequence);
+        let blocked = ready_to_switch.then(|| ui.update_blocker()).flatten();
+        let sequence = (ready_to_switch && blocked.is_none()).then(clipboard::sequence);
+        #[cfg(target_os = "macos")]
+        if ready && Instant::now() >= next_wait_log {
+            let reason = blocked.unwrap_or(c"clipboard idle or active transfers");
+            unsafe { macos_updates::rc_macos_update_waiting(reason.as_ptr()) };
+            next_wait_log = Instant::now() + Duration::from_secs(10);
+        }
         if !quiet.elapsed(sequence, Instant::now()) {
             return;
         }
@@ -810,7 +860,7 @@ struct Restore {
     until: Instant,
     retries: u8,
     #[cfg(target_os = "macos")]
-    host_reply: Option<Receiver<bool>>,
+    host_reply: Option<Receiver<focus::PasteResult>>,
 }
 
 struct Desktop {
@@ -882,16 +932,27 @@ impl Desktop {
         self.shell.publish(state);
     }
 
-    fn update_idle(&self) -> bool {
-        !self.exit_requested
-            && self.capture_ready.load(Ordering::Acquire)
-            && self.panes.iter().all(|pane| !pane.view.visible())
-            && self.selecting.is_none()
-            && self.restoring.is_none()
-            && self.quick_requested.is_none()
-            && self.pending_delete.is_none()
-            && self.preferences.update_idle()
-            && self.settings.update_idle()
+    fn update_blocker(&self) -> Option<&'static std::ffi::CStr> {
+        if self.exit_requested {
+            Some(c"exit")
+        } else if !self.capture_ready.load(Ordering::Acquire) {
+            Some(c"capture startup")
+        } else if self.panes[HISTORY].view.blocks_update() {
+            Some(c"manager window")
+        } else if self.panes[QUICK].view.blocks_update() {
+            Some(c"quick panel")
+        } else if self.selecting.is_some()
+            || self.restoring.is_some()
+            || self.quick_requested.is_some()
+        {
+            Some(c"clipboard selection")
+        } else if self.pending_delete.is_some() || !self.preferences.update_idle() {
+            Some(c"pending edits")
+        } else if !self.settings.update_idle() {
+            Some(c"sync or pairing")
+        } else {
+            None
+        }
     }
 
     fn platform_event(&mut self, event: workspace::Event) {
@@ -944,6 +1005,10 @@ impl Desktop {
             #[cfg(target_os = "macos")]
             workspace::Event::Command(command) => self.tray_command(command),
             #[cfg(target_os = "macos")]
+            workspace::Event::Reopen if self.panes[HISTORY].view.visible() => {
+                self.panes[HISTORY].view.show(true);
+            }
+            #[cfg(target_os = "macos")]
             workspace::Event::Reopen => self.open_quick(QuickOpen::Show),
             workspace::Event::AppearanceChanged => {
                 #[cfg(windows)]
@@ -991,6 +1056,10 @@ impl Desktop {
             }
         }
         self.exit_requested = true;
+        #[cfg(target_os = "macos")]
+        unsafe {
+            macos::rc_resident_stop()
+        };
         #[cfg(windows)]
         rookieclip_daemon::resident::request_exit();
         let _ = slint::quit_event_loop();
@@ -1744,7 +1813,14 @@ impl Desktop {
                     clipboard_sequence,
                     leave_panel_open,
                     next: now,
-                    until: now + Duration::from_secs(1),
+                    // Remote keyboards can release Return/Option after focus changes.
+                    // Never synthesize a paste until both keys and target are safe.
+                    until: now
+                        + Duration::from_millis(if cfg!(target_os = "macos") {
+                            1800
+                        } else {
+                            1000
+                        }),
                     retries: 0,
                     #[cfg(target_os = "macos")]
                     host_reply: None,
@@ -1762,9 +1838,16 @@ impl Desktop {
         #[cfg(target_os = "macos")]
         if let Some(reply) = &pending.host_reply {
             let pasted = match reply.try_recv() {
-                Ok(pasted) => pasted,
+                Ok(focus::PasteResult::Sent) => true,
+                Ok(focus::PasteResult::NeedsAccess) => {
+                    self.restoring = None;
+                    let panel = &self.panes[QUICK].view;
+                    panel.status("请允许粘贴助手使用辅助功能，几秒后再试");
+                    panel.show(false);
+                    return;
+                }
                 Err(mpsc::TryRecvError::Empty) if now < pending.until => return,
-                Err(_) => false,
+                Ok(focus::PasteResult::Failed) | Err(_) => false,
             };
             let leave_open = pending.leave_panel_open;
             self.restoring = None;

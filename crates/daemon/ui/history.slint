@@ -1,5 +1,5 @@
-import { LineEdit, ListView, ScrollView } from "std-widgets.slint";
-import { Theme, ActionButton, Note, Rule, SectionTitle, StatusBar } from "design.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
+import { FieldInput, Theme, ActionButton, Note, Rule, SectionTitle, StatusBar } from "design.slint";
 
 export struct ClipRow {
     kind: string,
@@ -217,24 +217,12 @@ export component HistoryBody inherits FocusScope {
         }
         HorizontalLayout {
             spacing: Theme.unit;
-            Rectangle {
-                horizontal-stretch: 1;
+            input := FieldInput {
                 min-height: (root.short-panel ? 9 : 10) * Theme.unit;
-                border-radius: Theme.radius;
-                clip: true;
-                input := LineEdit {
-                    width: parent.width;
-                    height: parent.height;
-                    accessible-label: "搜索剪贴板历史";
-                    placeholder-text: "搜索剪贴板历史";
-                    text <=> HistoryUi.keyword;
-                    edited(text) => { HistoryUi.search(text); }
-                }
-                Rectangle {
-                    border-radius: Theme.radius;
-                    border-width: 1px;
-                    border-color: input.has-focus ? Theme.active : Theme.line;
-                }
+                label: "搜索剪贴板历史";
+                placeholder-text: "搜索剪贴板历史";
+                text <=> HistoryUi.keyword;
+                edited(text) => { HistoryUi.search(text); }
             }
             ActionButton { label: "最新"; activated => { HistoryUi.command("latest"); } }
         }

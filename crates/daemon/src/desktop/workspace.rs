@@ -18,9 +18,9 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new() -> windows::core::Result<Self> {
+    pub fn new(exit_probe: bool) -> windows::core::Result<Self> {
         let resident = RemoteShell::from_env();
-        let native = windows_shell::Shell::new(resident.is_none())?;
+        let native = windows_shell::Shell::new(!exit_probe && resident.is_none())?;
         Ok(Self { native, resident })
     }
 

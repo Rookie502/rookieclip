@@ -1,5 +1,7 @@
 //! Clipboard formats and capture control shared across the desktop platforms.
 
+mod bridge;
+pub use bridge::UpdateCapture;
 #[cfg(windows)]
 pub(crate) mod hdrop;
 #[cfg(windows)]

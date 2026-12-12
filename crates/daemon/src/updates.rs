@@ -25,7 +25,6 @@ pub(crate) struct Updates {
     ready: Receiver<(VelopackAsset, Prepared)>,
     wake: SyncSender<()>,
     schedule: Arc<Mutex<Schedule>>,
-    manager: UpdateManager,
     pending: Option<(VelopackAsset, Prepared)>,
 }
 
@@ -54,7 +53,7 @@ pub(crate) fn start(minutes: u32) -> Option<Updates> {
         return None;
     }
     let delay = handoff::retry_delay(&locator.get_root_dir());
-    let worker = manager.clone();
+    let worker = manager;
     let (send, ready) = mpsc::channel();
     let (wake, requests) = mpsc::sync_channel(1);
     let schedule = Arc::new(Mutex::new(Schedule {
@@ -94,7 +93,6 @@ pub(crate) fn start(minutes: u32) -> Option<Updates> {
         ready,
         wake,
         schedule,
-        manager,
         pending: None,
     })
 }
@@ -247,15 +245,10 @@ impl Updates {
 
     pub(crate) fn apply_on_exit(&mut self) {
         self.poll();
-        let Some((release, _prepared)) = self.pending.take() else {
+        let Some((_, prepared)) = self.pending.take() else {
             return;
         };
-        if let Err(error) = self.manager.wait_exit_then_apply_updates(
-            &release,
-            true,
-            false,
-            std::iter::empty::<&str>(),
-        ) {
+        if let Err(error) = prepared.apply_on_exit() {
             tracing::warn!(%error, "could not schedule the downloaded update");
         }
     }

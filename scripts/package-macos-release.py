@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package one architecture and sign its Sparkle preview feed."""
+"""Package one architecture and sign its Sparkle update feed."""
 
 import argparse
 import base64
@@ -53,13 +53,40 @@ print(key.publicKey.rawRepresentation.base64EncodedString())
 """, env=dict(os.environ, **{SEED_NAME: seed}))
 
 
+def sparkle_version(version):
+    """Map SemVer to a monotonically increasing numeric Sparkle build."""
+    number = r"(0|[1-9][0-9]*)"
+    match = re.fullmatch(rf"{number}\.{number}\.{number}(?:-(alpha|beta|rc)\.{number})?", version)
+    if not match:
+        raise ValueError("expected X.Y.Z or X.Y.Z-{alpha,beta,rc}.N")
+    major, minor, patch = map(int, match.groups()[:3])
+    stage, serial = match.groups()[3:]
+    serial = int(serial or 0)
+    if major > 999 or minor > 999 or patch > 999 or serial > 9999:
+        raise ValueError("version exceeds Sparkle build encoding limits")
+    # Legacy 0.1.0-beta.N builds used N alone. Reserve the first 10000
+    # numbers for those already shipped, then order by version and stage.
+    base = (major * 1000 + minor) * 1000 + patch
+    rank = {"alpha": 0, "beta": 1, "rc": 2, None: 3}[stage]
+    return str(10000 + (base * 4 + rank) * 10000 + serial)
+
+
+def feed_url(repository, architecture, version):
+    filename = f"appcast-{architecture}.xml"
+    if "-" in version:
+        return f"https://raw.githubusercontent.com/{repository}/macos-preview/{filename}"
+    # GitHub's latest release permalink excludes prereleases. Keep the
+    # same signed file on the preview branch to reach existing beta clients.
+    return f"https://github.com/{repository}/releases/latest/download/{filename}"
+
+
 def appcast(path, repository, version, build_number, bundle, signature):
     XML.register_namespace("sparkle", NS)
     rss = XML.Element("rss", version="2.0")
     channel = XML.SubElement(rss, "channel")
-    XML.SubElement(channel, "title").text = "RookieClip macOS Preview"
+    XML.SubElement(channel, "title").text = "RookieClip macOS"
     XML.SubElement(channel, "link").text = f"https://github.com/{repository}/releases"
-    XML.SubElement(channel, "description").text = "RookieClip macOS pre-releases"
+    XML.SubElement(channel, "description").text = "RookieClip macOS updates"
     entry = XML.SubElement(channel, "item")
     XML.SubElement(entry, "title").text = f"RookieClip {version}"
     XML.SubElement(entry, f"{{{NS}}}version").text = build_number
@@ -82,10 +109,10 @@ def main():
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repository):
         parser.error("expected the GitHub repository as owner/name")
     version = tomllib.loads((REPO / "Cargo.toml").read_text())["workspace"]["package"]["version"]
-    beta = re.fullmatch(r"0\.1\.0-beta\.([1-9][0-9]*)", version)
-    if not beta:
-        parser.error("set an increasing build number for the next release series")
-    build_number = beta.group(1)
+    try:
+        build_number = sparkle_version(version)
+    except ValueError as error:
+        parser.error(str(error))
     seed = os.environ.pop(SEED_NAME, "").strip()
     try:
         if len(base64.b64decode(seed, validate=True)) != 32:
@@ -95,12 +122,12 @@ def main():
 
     architecture = TARGETS[args.target]
     feed_name = f"appcast-{architecture}.xml"
-    feed_url = f"https://raw.githubusercontent.com/{args.repository}/macos-preview/{feed_name}"
+    url = feed_url(args.repository, architecture, version)
     with tempfile.TemporaryDirectory(prefix="rookieclip-sparkle-release-") as temporary:
         framework, signer = sparkle_tools(Path(temporary))
         archive = Path(run(
             "python3", str(REPO / "scripts/package-macos.py"), "--target", args.target, "--installer",
-            "--sparkle-framework", str(framework), "--update-feed-url", feed_url,
+            "--sparkle-framework", str(framework), "--update-feed-url", url,
             "--update-public-key", public_key(seed), "--build-number", build_number,
             "--identity-host",
             env=dict(os.environ, **{SEED_NAME: seed}),

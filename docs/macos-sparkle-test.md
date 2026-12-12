@@ -1,10 +1,44 @@
-# macOS 固定母程序与 Sparkle 连升测试
+# macOS 真机验收
+
+## 已配对设备的钥匙串迁移
+
+本轮使用 `RookieClip-Mac-Acceptance-2.zip`。Apple 芯片使用包内四个预编译桌面版本和 Sparkle，需 Xcode Command Line Tools、Python 3.11 或更高版本。Intel Mac 还需 Rust stable 1.96 或更高版本，并会从源码编译。各版本只模拟升级顺序，使用本地签名和回环更新源。
+
+先从菜单栏退出日常版和旧试验版，释放 ⌥V 和同步端口。另一台测试设备加入同一 Tailscale 网络，并用独立测试库运行 RookieClip。Windows 测试对端可在已解压的便携版目录执行下面的命令，先退出日常版再启动。该变量仅影响这个终端。
+
+```powershell
+$env:ROOKIECLIP_DB_PATH = Join-Path $env:TEMP ("rookieclip-accept-" + [guid]::NewGuid() + ".sqlite3")
+.\rookieclip-daemon.exe --ui
+```
+
+在 Mac 解压目录打开终端，执行以下命令。只在准备完成后运行第二条，按终端提示逐项记录。如已有同名测试应用或上轮测试目录，先保留原目录和报告，再使用全新测试环境。
+
+```sh
+python3 scripts/test-macos-sparkle.py prepare --identity
+python3 scripts/test-macos-sparkle.py run --identity
+```
+
+测试使用独立应用、钥匙串条目和历史库，产物在 `target/macos-identity-sparkle-trial`。
+
+本轮使用新的 `RookieClip Identity Trial 2` 测试身份，保留上轮试验环境。每次先在 Mac 本机用 TextEdit 验证 ⌥V 回车确实插入文本，再单独测试 UU 远控。右键菜单栏点「设置」，切回 TextEdit，再点一次「设置」，检查窗口是否回到最前面。最小化后重复，检查 ⌘Tab 是否能找到主窗口，关闭后是否恢复后台状态。检查搜索、快捷键、配对码、备注和数字输入的圆角。
+
+1. 在构建 1 配对并开启同步，试一次双向复制。该构建仍由桌面程序读取自己的钥匙串条目。
+2. 在「关于」点「检查更新」，关窗后等待构建 1 升到构建 2。新版会把原粘贴助手迁移至测试数据目录，并部署固定入口，首次同步时再部署身份助手。核对「应用程序」中只留下测试入口，确认迁移后能直接自动粘贴。打开「同步」，点「授权同步」，给 **RookieClip Identity Host Trial 2** 选「始终允许」。记录迁移期间的钥匙串弹窗，并复测原配对。
+3. 用「检查更新」依次升到第 3 版（`0.1.0-beta.11`）和第 4 版（`0.1.0` 正式版测试包）。核对最后一次升级的版本号已去掉 beta 后缀。每次测试双向同步及自动粘贴。脚本会核对证书、配对记录、固定入口和身份助手的摘要与 PID，并做一次静默签名自检。切换时按一次 ⌥V，检查提示是否抢焦点、升级完成后是否自动打开快捷面板。升正式版前可输入 `y` 允许脚本自动覆盖系统剪贴板。脚本只在旧桌面退出、新桌面未启动时复制唯一标记，并只读核对历史。未命中单独记录。
+4. 按提示分别重启粘贴助手和身份助手，再试双向同步及自动粘贴。
+5. 最后输入 `y` 启用故障回退测试。它仅向这个试验版提供签名的 `0.1.1` 故障包，预期故障进程提前退出、固定入口自动恢复 `0.1.0`。脚本等恢复后的桌面报告就绪并持续运行 20 秒，再复测 ⌥V、历史、粘贴与双向同步。测试完成后从菜单栏退出试验版，再打开日常版。
+
+结果在 `target/macos-identity-sparkle-trial/permission-results.txt`。如需排查，请提供这个文件和终端报错，保留测试数据目录即可。
+
+记录每次的钥匙串弹窗次数以及自动粘贴结果。正常迁移的验收标准是首次身份助手授权最多一次，两个后续子程序升级和助手重启后均为零次，原设备可以继续双向同步。
+
+## 旧版粘贴专项测试（可选）
 
 测试用 ad-hoc 签名构建一份固定的粘贴母程序和三份不同的桌面子程序。首次同时安装母程序与第 1 版子程序。Sparkle 只替换子程序，随后依次实测 `1 → 2`、`2 → 3`，以及单独重启母程序后的自动粘贴。
 
 ## 准备
 
-在 Mac 上解压测试套件，在解压目录打开终端。需要 Xcode Command Line Tools 和 Python 3.11 或更新版本。套件内附 Apple silicon 的四份预编译二进制与 Sparkle，`prepare` 会校验它们，在 Mac 上完成 ad-hoc 签名和打包。从 Git 仓库执行或在 Intel Mac 上测试时，`prepare` 会使用 Rust stable 1.96 或更新版本进行编译，并下载所需依赖。
+在 Mac 上解压测试套件，在解压目录打开终端。需要 Xcode Command Line Tools 和 Python 3.11 或更新版本。旧版专项套件内附 Apple silicon 的四份预编译二进制与 Sparkle，`prepare` 会校验它们，在 Mac 上完成 ad-hoc 签名和打包。从 Git 仓库执行或在 Intel Mac 上测试时，`prepare` 会使用 Rust stable 1.96 或更新版本进行编译，并下载所需依赖。
 
 ```sh
 python3 scripts/test-macos-sparkle.py prepare
@@ -30,21 +64,3 @@ python3 scripts/test-macos-sparkle.py run
 以 TextEdit 里**实际出现测试文本**为准。需要手动按 `⌘V` 时记为自动粘贴失败，即使辅助功能列表中开关仍然显示开启。结果保存在 `target/macos-hosted-sparkle-trial/permission-results.txt`。
 
 更新超过两分钟时，确认子程序的快捷面板、历史与设置窗口都已关闭，并查看终端是否出现 appcast 和更新 ZIP 的请求。Sparkle 详细记录可用 `log show --last 10m --predicate 'subsystem == "org.sparkle-project.Sparkle"'` 查看。 [Sparkle 测试文档](https://sparkle-project.org/documentation/)
-
-## 已配对设备的钥匙串迁移
-
-在 Mac 上用仓库源码构建试验版。需要另一台加入同一 Tailscale 网络的测试设备，用独立测试库运行 RookieClip，以免试验配对覆盖日常设备的配对。
-
-```sh
-python3 scripts/test-macos-sparkle.py prepare --identity
-python3 scripts/test-macos-sparkle.py run --identity
-```
-
-测试使用独立应用、钥匙串条目和历史库，产物在 `target/macos-identity-sparkle-trial`。
-
-1. 在构建 1 配对并开启同步，试一次双向复制。该构建仍由桌面程序读取自己的钥匙串条目。
-2. 在「关于」点「检查更新」，关窗后等待构建 1 升到构建 2。新版会在首次需要时部署身份助手。打开「同步」，点「授权同步」，给 **RookieClip Identity Host Trial** 选「始终允许」。记录迁移期间的钥匙串弹窗，并复测原配对。
-3. 用「检查更新」依次升到构建 3 和 4，每次测试双向同步及自动粘贴。脚本会核对证书、配对记录、身份助手摘要和 PID，并做一次静默签名自检。
-4. 按提示分别重启粘贴母程序和身份助手，重复测试。可再重启 Mac 并复测构建 4，观察钥匙串在登录后是否弹窗。
-
-记录每次的钥匙串弹窗次数以及自动粘贴结果。正常迁移的验收标准是首次身份助手授权最多一次，两个后续子程序升级和助手重启后均为零次，原设备可以继续双向同步。

@@ -47,6 +47,10 @@ struct Plan {
     hotkey: Option<(u32, u32)>,
     #[serde(default)]
     dark: bool,
+    #[serde(default)]
+    clipboard_sequence: Option<u32>,
+    #[serde(default)]
+    exit_after_update: bool,
 }
 
 pub struct Prepared {
@@ -73,6 +77,8 @@ impl Prepared {
             networked: false,
             hotkey: None,
             dark: false,
+            clipboard_sequence: None,
+            exit_after_update: false,
         };
         let prepared = Self { directory, plan };
         copy_program(
@@ -92,6 +98,28 @@ impl Prepared {
         Ok(prepared)
     }
 
+    pub fn apply_on_exit(mut self) -> io::Result<()> {
+        // The installed resident may already be exiting or predate this protocol.
+        // Use the matching copy of the launcher from the prepared backup.
+        self.plan.exit_after_update = true;
+        let supervisor = self.directory.join(SUPERVISOR);
+        if !supervisor.exists() {
+            fs::copy(self.directory.join("previous/RookieClip.exe"), &supervisor)?;
+        }
+        fs::write(
+            self.directory.join("plan.json"),
+            serde_json::to_vec(&self.plan)?,
+        )?;
+        background(supervisor.as_os_str())
+            .env_remove("ROOKIECLIP_RESIDENT_DIR")
+            .env_remove("ROOKIECLIP_RESIDENT_HWND")
+            .env_remove(HANDOFF_ENV)
+            .arg("--supervise-update")
+            .spawn()?;
+        self.directory.clear();
+        Ok(())
+    }
+
     pub fn start(
         mut self,
         networked: bool,
@@ -101,6 +129,7 @@ impl Prepared {
         self.plan.networked = networked;
         self.plan.hotkey = hotkey;
         self.plan.dark = dark;
+        self.plan.clipboard_sequence = Some(rookieclip_core::clipboard::sequence());
         fs::write(
             self.directory.join("plan.json"),
             serde_json::to_vec(&self.plan)?,
@@ -226,6 +255,10 @@ impl Probe {
             .then_some(Self(directory))
     }
 
+    pub fn exit_after_update(&self) -> bool {
+        read_plan(&self.0).is_ok_and(|plan| plan.exit_after_update)
+    }
+
     pub fn ready(&self) -> io::Result<()> {
         fs::write(self.0.join(READY), [])
     }
@@ -253,7 +286,24 @@ pub fn supervise() -> io::Result<()> {
     std::env::set_current_dir(directory)?;
     let plan = read_plan(directory)?;
     let mut hotkey = HotkeyWindow::new(plan.hotkey, plan.dark);
-    run_plan(directory, &plan, &mut hotkey)?;
+    let _lock = if plan.exit_after_update {
+        wait_for_old_process(plan.old_pid, &mut hotkey)?;
+        let lock = crate::resident::instance_lock(&staging_dir(&plan.root))?;
+        let deadline = Instant::now() + START_TIMEOUT;
+        while !crate::windows_layout::try_lock(&lock)? {
+            if Instant::now() >= deadline {
+                return Err(io::Error::other("resident still active, update deferred"));
+            }
+            thread::sleep(POLL_INTERVAL);
+        }
+        Some(lock)
+    } else {
+        None
+    };
+    if let Err(error) = run_plan(directory, &plan, &mut hotkey) {
+        let _ = fs::write(directory.join("supervisor-error.txt"), error.to_string());
+        return Err(error);
+    }
     Ok(())
 }
 
@@ -285,16 +335,33 @@ pub(crate) fn supervise_resident(
             "update does not belong to the active desktop",
         ));
     }
-    run_plan(directory, &plan, shell)
+    if plan.exit_after_update {
+        return Err(io::Error::other("exit update requires its own supervisor"));
+    }
+    run_plan(directory, &plan, shell)?.ok_or_else(|| io::Error::other("desktop did not restart"))
 }
 
-fn run_plan(directory: &Path, plan: &Plan, shell: &mut impl UpdateShell) -> io::Result<Child> {
+fn run_plan(
+    directory: &Path,
+    plan: &Plan,
+    shell: &mut impl UpdateShell,
+) -> io::Result<Option<Child>> {
     let locator = auto_locate_app_manifest(LocationContext::FromSpecifiedRootDir(
         plan.root.clone(),
         None,
     ))
     .map_err(io::Error::other)?;
     let current = locator.get_current_bin_dir();
+    let _capture = plan.clipboard_sequence.and_then(|baseline| {
+        let path = std::env::var_os("ROOKIECLIP_DB_PATH")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("LOCALAPPDATA")
+                    .map(|base| PathBuf::from(base).join("RookieClip/history.sqlite3"))
+            })?;
+        rookieclip_core::clipboard::UpdateCapture::start(path, baseline).ok()
+    });
     let retry = staging_dir(&plan.root).join("retry-apply");
     let child = match apply_package(directory, &locator, plan, shell) {
         Ok(()) => match probe_candidate(directory, &locator, plan, shell) {
@@ -377,7 +444,7 @@ fn probe_candidate(
     locator: &VelopackLocator,
     plan: &Plan,
     shell: &mut impl UpdateShell,
-) -> io::Result<Child> {
+) -> io::Result<Option<Child>> {
     let mut command = daemon(locator.get_current_bin_dir().as_path(), plan.networked);
     command.env(HANDOFF_ENV, directory);
     shell.configure_child(&mut command);
@@ -388,12 +455,19 @@ fn probe_candidate(
     loop {
         shell.poll();
         if let Some(status) = candidate.try_wait()? {
+            if plan.exit_after_update
+                && released
+                && status.success()
+                && directory.join(ACCEPTED).is_file()
+            {
+                return Ok(None);
+            }
             return Err(io::Error::other(format!(
                 "the upgraded daemon exited with {status}"
             )));
         }
-        if released && directory.join(ACCEPTED).is_file() {
-            return Ok(candidate);
+        if !plan.exit_after_update && released && directory.join(ACCEPTED).is_file() {
+            return Ok(Some(candidate));
         }
         if !released && directory.join(READY).is_file() {
             let request = shell.release();
@@ -418,7 +492,7 @@ fn rollback(
     plan: &Plan,
     shell: &mut impl UpdateShell,
     startup_failed: bool,
-) -> io::Result<Child> {
+) -> io::Result<Option<Child>> {
     let failed = directory.join("failed");
     let moved = current.exists();
     if moved {
@@ -451,13 +525,16 @@ fn restart_previous(
     current: &Path,
     plan: &Plan,
     shell: &mut impl UpdateShell,
-) -> io::Result<Child> {
+) -> io::Result<Option<Child>> {
     let _ = shell.release();
+    if plan.exit_after_update {
+        return Ok(None);
+    }
     let mut command = daemon(current, plan.networked);
     shell.configure_child(&mut command);
     let child = command.spawn()?;
     shell.spawned(child.id());
-    Ok(child)
+    Ok(Some(child))
 }
 
 pub fn retry_delay(root: &Path) -> Option<Duration> {
@@ -738,6 +815,8 @@ mod migration_tests {
             networked: false,
             hotkey: None,
             dark: false,
+            clipboard_sequence: None,
+            exit_after_update: false,
         };
         fs::write(attempt.join("plan.json"), serde_json::to_vec(&plan)?)?;
         fs::write(work.join(FAILED_VERSION), version)?;

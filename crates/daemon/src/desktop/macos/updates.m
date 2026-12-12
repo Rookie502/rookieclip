@@ -1,5 +1,9 @@
-#import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
+#include <stdio.h>
 #import <Security/Security.h>
+#import "resident.h"
+extern bool rc_resident_switch(uint32_t sequence);
+extern void rc_resident_cancel(void);
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -8,6 +12,7 @@
 - (instancetype)initWithStartingUpdater:(BOOL)start
                         updaterDelegate:(id)delegate
                      userDriverDelegate:(id)userDriverDelegate;
+- (NSString *)versionString;
 - (id)updater;
 - (BOOL)sessionInProgress;
 - (NSTimeInterval)updateCheckInterval;
@@ -31,13 +36,66 @@ static NSString *const RestartKey = @"RookieClipPendingUpdateRestart";
 @property(nonatomic, copy) void (^install)(void);
 @property(nonatomic) BOOL installing;
 @property(nonatomic) RCUpdateStatus status;
+@property(nonatomic) NSUInteger generation;
+@property(nonatomic, copy) NSString *targetBuild;
 @end
 
 @implementation RCUpdater
+- (BOOL)updater:(id)updater shouldProceedWithUpdate:(id)item
+        updateCheck:(NSInteger)check error:(NSError **)error {
+    if (!rc_is_worker()) return YES;
+    NSString *rejected = [NSString stringWithContentsOfURL:rc_state(@"rejected")
+        encoding:NSUTF8StringEncoding error:NULL];
+    if ([rejected isEqualToString:[item versionString]]) {
+        if (error) *error = [NSError errorWithDomain:@"RookieClip" code:2 userInfo:@{
+            NSLocalizedDescriptionKey: @"此版本曾启动失败，已恢复到之前的版本。"
+        }];
+        return NO;
+    }
+    return YES;
+}
+
 - (BOOL)updater:(id)updater willInstallUpdateOnQuit:(id)item
         immediateInstallationBlock:(void (^)(void))install {
-    self.install = install;
-    self.status = RCUpdateReady;
+    // A menu-bar app has no visible window during the idle check. Keep
+    // that short timer responsive even on the very first, unhosted hop.
+    NSProcessInfo *process = NSProcessInfo.processInfo;
+    id token = [process beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+                                         reason:@"Prepare RookieClip update"];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        [process endActivity:token];
+    });
+    NSLog(@"RookieClip update staged, waiting for idle");
+    if (!rc_is_worker()) {
+        self.install = install;
+        self.status = RCUpdateReady;
+        return YES;
+    }
+    self.targetBuild = [item versionString];
+    NSUInteger generation = ++self.generation;
+    NSURL *source = NSBundle.mainBundle.bundleURL;
+    NSString *identifier = NSBundle.mainBundle.bundleIdentifier;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSFileManager *files = NSFileManager.defaultManager;
+        NSURL *stage = rc_state([NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"app"]);
+        NSURL *previous = rc_state(@"Previous.app");
+        BOOL valid = [files copyItemAtURL:source toURL:stage error:NULL] && rc_valid_app(stage, identifier);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (generation == self.generation) {
+                unsigned int flags = [files fileExistsAtPath:previous.path] ? RENAME_SWAP : RENAME_EXCL;
+                if (valid && !renamex_np(stage.fileSystemRepresentation, previous.fileSystemRepresentation, flags)) {
+                    self.install = install;
+                    self.status = RCUpdateReady;
+                } else {
+                    self.status = RCUpdateFailed;
+                    NSLog(@"RookieClip could not prepare a rollback copy");
+                }
+            }
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                [files removeItemAtURL:stage error:NULL];
+            });
+        });
+    });
     return YES;
 }
 
@@ -53,7 +111,12 @@ static NSString *const RestartKey = @"RookieClipPendingUpdateRestart";
     if (error.code != 1001) {
         NSLog(@"RookieClip update stopped (%@, %ld)", error.domain, (long)error.code);
     }
+    self.generation++;
     if (self.installing) {
+        if (rc_is_worker()) {
+            [NSFileManager.defaultManager removeItemAtURL:rc_state(@"pending.plist") error:NULL];
+            rc_resident_cancel();
+        }
         [NSUserDefaults.standardUserDefaults removeObjectForKey:RestartKey];
     }
     self.install = nil;
@@ -145,6 +208,10 @@ bool rc_macos_update_ready(void *context) {
     return updater.install != nil && !updater.installing;
 }
 
+void rc_macos_update_waiting(const char *reason) {
+    NSLog(@"RookieClip staged update waiting for %s", reason);
+}
+
 bool rc_macos_update_installing(void *context) {
     return ((__bridge RCUpdater *)context).installing;
 }
@@ -155,13 +222,27 @@ bool rc_macos_update_install(void *context, bool networked) {
         if (!rc_macos_update_ready(context)) return false;
         NSString *build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"];
         if (!build) return false;
+        if (rc_is_worker()) {
+            NSDictionary *pending = @{@"from":build, @"to":updater.targetBuild ?: @"", @"networked":@(networked)};
+            if (![pending writeToURL:rc_state(@"pending.plist") atomically:YES] ||
+                !rc_resident_switch((uint32_t)NSPasteboard.generalPasteboard.changeCount)) {
+                [NSFileManager.defaultManager removeItemAtURL:rc_state(@"pending.plist") error:NULL];
+                return false;
+            }
+        }
         [NSUserDefaults.standardUserDefaults setObject:@{
             @"build": build, @"time": NSDate.date, @"networked": @(networked)
         } forKey:RestartKey];
         void (^install)(void) = updater.install;
         updater.install = nil;
         updater.installing = YES;
-        install();
+        // Return from the Slint timer before Sparkle starts its termination cycle.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (updater.installing) {
+                NSLog(@"RookieClip idle, starting Sparkle installation");
+                install();
+            }
+        });
         return true;
     }
 }

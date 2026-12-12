@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, refactor/slint-ui]
+    branches: [main, refactor/slint-ui, codex/mac-update-regression]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -40,6 +40,9 @@ jobs:
 
       - name: Test
         run: cargo test --workspace --locked
+
+      - name: Verify clipboard protection and capture during updates
+        run: cargo test -p rookieclip-core --locked --lib -- --ignored --exact clipboard::reader::tests::background_sync_preserves_native_and_virtual_file_copies
 
   rustfmt:
     name: rustfmt
@@ -161,6 +164,9 @@ jobs:
       - name: Test core only
         run: cargo test -p rookieclip-core --locked
 
+      - name: Verify beta to stable version ordering and update manifests
+        run: python3 -B scripts/test-update-versions.py
+
   build-macos:
     name: build and package (macOS ${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
@@ -227,11 +233,17 @@ jobs:
           hdiutil attach -readonly -nobrowse -mountpoint "$smoke/volume" "$installer"
           test "$(readlink "$smoke/volume/Applications")" = /Applications
           test ! -e "$smoke/volume/RookieClip.pkg"
-          app="$smoke/Applications/RookieClip.app"
-          host="$smoke/Applications/RookieClip Paste Host.app"
+          launcher="$smoke/Applications/RookieClip.app"
+          app="$launcher/Contents/Helpers/RookieClip.app"
+          host="$app/Contents/Helpers/RookieClip Paste Host.app"
           mkdir "$smoke/Applications"
-          ditto "$smoke/volume/RookieClip.app" "$app"
-          ditto "$smoke/volume/RookieClip Paste Host.app" "$host"
+          apps=("$smoke/volume/"*.app)
+          test "${#apps[@]}" -eq 1
+          test "${apps[0]}" = "$smoke/volume/RookieClip.app"
+          ditto "$smoke/volume/RookieClip.app" "$launcher"
+          codesign --verify --deep --strict "$launcher"
+          test "$(plutil -extract RookieClipLauncher raw "$launcher/Contents/Info.plist")" = true
+          codesign --verify --deep --strict "$app/Contents/Helpers/RookieClip Launcher.app"
           if [[ "$MACOS_UPDATES" == true ]]; then
             test ! -e "$smoke/volume/RookieClip Identity Host.app"
             template="$app/Contents/Helpers/RookieClip Identity Host.app"
@@ -240,6 +252,7 @@ jobs:
             test -n "$(xattr -px io.github.rookie502.rookieclip.identity-proof "$app/Contents/Info.plist")"
           fi
           hdiutil detach "$smoke/volume"
+          python3 scripts/check-macos-launcher.py "$launcher"
           plutil -lint "$app/Contents/Info.plist"
           plutil -lint "$host/Contents/Info.plist"
           codesign --verify --deep --strict "$host"

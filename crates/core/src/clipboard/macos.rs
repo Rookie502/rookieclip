@@ -137,7 +137,7 @@ struct PasteboardData {
     application: Option<PathBuf>,
 }
 
-fn read(source: &[u8; 32]) -> Option<(ClipboardContent, Option<PathBuf>)> {
+pub(super) fn read(source: &[u8; 32]) -> Option<(ClipboardContent, Option<PathBuf>)> {
     extern "C" fn collect(context: *mut c_void, kind: u32, bytes: Bytes) {
         if bytes.len == 0 {
             return;

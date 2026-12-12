@@ -291,7 +291,12 @@ fn capture_session(
             *report.lock().unwrap() = state;
         }
     };
-    if networked || (desktop.is_some() && history.sync_enabled()?) {
+    #[cfg(windows)]
+    let exit_probe = rookieclip_daemon::handoff::Probe::from_env()
+        .is_some_and(|probe| probe.exit_after_update());
+    #[cfg(target_os = "macos")]
+    let exit_probe = false;
+    if !exit_probe && (networked || (desktop.is_some() && history.sync_enabled()?)) {
         set_state(sync::State::Starting);
         match start(&history, &path) {
             Ok(session) => {

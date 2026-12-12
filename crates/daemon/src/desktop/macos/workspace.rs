@@ -29,6 +29,7 @@ pub(in crate::desktop) struct Shell {
     native: NonNull<c_void>,
     pub events: Receiver<Event>,
     _sender: Box<Sender<Event>>,
+    paste_watch: std::cell::Cell<std::time::Instant>,
 }
 
 impl Shell {
@@ -44,6 +45,7 @@ impl Shell {
             native,
             events,
             _sender: sender,
+            paste_watch: std::cell::Cell::new(std::time::Instant::now()),
         })
     }
 
@@ -52,6 +54,10 @@ impl Shell {
     }
 
     pub fn update_tray_menu(&self, enabled: bool, startup_ready: bool, private_ready: bool) {
+        if self.paste_watch.get().elapsed() >= std::time::Duration::from_secs(2) {
+            self.paste_watch.set(std::time::Instant::now());
+            unsafe { native::rc_desktop_start_paste_host() };
+        }
         unsafe {
             native::rc_desktop_update_tray_menu(
                 self.native.as_ptr(),

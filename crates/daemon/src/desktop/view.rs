@@ -159,6 +159,12 @@ impl View {
         self.pending_show.set(None);
         if let Err(error) = self.window().hide() {
             tracing::warn!(%error, "could not hide RookieClip window");
+            #[cfg(target_os = "macos")]
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(&self.surface, Surface::Manager(_)) {
+            platform::prepare();
         }
     }
 
@@ -170,6 +176,18 @@ impl View {
         #[cfg(target_os = "macos")]
         {
             self.window().is_visible()
+        }
+    }
+
+    pub fn blocks_update(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.visible()
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.pending_show.get().is_some()
+                || (self.visible() && platform::blocks_update(self.handle()))
         }
     }
 

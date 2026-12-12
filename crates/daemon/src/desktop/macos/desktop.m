@@ -7,7 +7,19 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <errno.h>
+#include <stdio.h>
 #include "paste_ipc.h"
+#import <Security/Security.h>
+#import <QuartzCore/QuartzCore.h>
+#import "resident.h"
+
+enum { RcRegister = 1, RcMenu, RcLogin, RcApproval, RcReady, RcSwitch, RcCancel, RcStop };
+static int32_t send_host(int32_t operation, uint32_t a, uint32_t b);
+static NSString *control_name(void);
+static BOOL start_port(NSString *name, CFMessagePortCallBack callback, void *context);
+static CFDataRef receive_event(CFMessagePortRef port, SInt32 event, CFDataRef data, void *context);
+static CFMessagePortRef bridge;
 
 typedef void (*DesktopEvent)(void *, uint32_t);
 typedef void (*ConfirmationResult)(void *, bool);
@@ -36,6 +48,8 @@ static char appearance_context;
 @property (nonatomic) EventHandlerRef eventHandler;
 @property (nonatomic) EventHotKeyRef hotkey;
 @property (nonatomic) BOOL hotkeyPressed;
+@property (nonatomic) BOOL hosted;
+@property (nonatomic) uint32_t menuState;
 - (void)emit:(uint32_t)event;
 @end
 
@@ -57,7 +71,13 @@ static char appearance_context;
 }
 
 - (void)command:(NSMenuItem *)item {
-    [self emit:(uint32_t)item.tag];
+    uint32_t command = (uint32_t)item.tag;
+    // Let AppKit finish dismissing the status menu before handing off focus.
+    if (command == RcSettings) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self emit:command]; });
+    } else {
+        [self emit:command];
+    }
 }
 
 - (void)resized:(NSNotification *)notice {
@@ -97,7 +117,7 @@ static char appearance_context;
 }
 @end
 
-static OSStatus hotkey_event(EventHandlerCallRef next, EventRef event, void *context) {
+static OSStatus hotkey_event(EventHandlerCallRef __unused next, EventRef event, void *context) {
     EventHotKeyID identity;
     OSStatus result = GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID,
                                         NULL, sizeof(identity), NULL, &identity);
@@ -196,38 +216,44 @@ void *rc_desktop_create(DesktopEvent event, void *context) {
     RCDesktopShell *shell = [RCDesktopShell new];
     shell.event = event;
     shell.context = context;
-    shell.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
-    NSStatusBarButton *button = shell.item.button;
-    update_status_button(button, false);
-    button.target = shell;
-    button.action = @selector(click:);
-    [button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
-
-    shell.menu = [NSMenu new];
-    shell.menu.autoenablesItems = NO;
-    NSArray<NSString *> *titles = @[@"设置", @"登录时启动", @"隐身模式", @"退出"];
-    const NSInteger tags[] = {RcSettings, RcStartup, RcPrivate, RcQuit};
-    for (NSUInteger index = 0; index < titles.count; index++) {
-        NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:titles[index]
-                                                action:@selector(command:) keyEquivalent:@""];
-        item.target = shell;
-        item.tag = tags[index];
-        [shell.menu addItem:item];
-        if (item.tag == RcStartup) {
-            shell.startup = item;
-        } else if (item.tag == RcPrivate) {
-            shell.privacy = item;
-        }
+    if (rc_is_worker() && control_name().length) {
+        NSString *name = [NSString stringWithFormat:@"%@.%d", control_name(), getpid()];
+        shell.hosted = start_port(name, receive_event, (__bridge void *)shell);
     }
+    if (!shell.hosted) {
+        shell.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+        NSStatusBarButton *button = shell.item.button;
+        update_status_button(button, false);
+        button.target = shell;
+        button.action = @selector(click:);
+        [button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
 
-    EventTypeSpec keys[] = {
-        {kEventClassKeyboard, kEventHotKeyPressed},
-        {kEventClassKeyboard, kEventHotKeyReleased},
-    };
-    EventHandlerRef handler = NULL;
-    if (InstallEventHandler(GetApplicationEventTarget(), hotkey_event, 2, keys,
-                            (__bridge void *)shell, &handler) == noErr) {
-        shell.eventHandler = handler;
+        shell.menu = [NSMenu new];
+        shell.menu.autoenablesItems = NO;
+        NSArray<NSString *> *titles = @[@"设置", @"登录时启动", @"隐身模式", @"退出"];
+        const NSInteger tags[] = {RcSettings, RcStartup, RcPrivate, RcQuit};
+        for (NSUInteger index = 0; index < titles.count; index++) {
+            NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:titles[index]
+                                                    action:@selector(command:) keyEquivalent:@""];
+            item.target = shell;
+            item.tag = tags[index];
+            [shell.menu addItem:item];
+            if (item.tag == RcStartup) {
+                shell.startup = item;
+            } else if (item.tag == RcPrivate) {
+                shell.privacy = item;
+            }
+        }
+
+        EventTypeSpec keys[] = {
+            {kEventClassKeyboard, kEventHotKeyPressed},
+            {kEventClassKeyboard, kEventHotKeyReleased},
+        };
+        EventHandlerRef handler = NULL;
+        if (InstallEventHandler(GetApplicationEventTarget(), hotkey_event, 2, keys,
+                                (__bridge void *)shell, &handler) == noErr) {
+            shell.eventHandler = handler;
+        }
     }
     [NSNotificationCenter.defaultCenter addObserver:shell selector:@selector(terminating:)
         name:NSApplicationWillTerminateNotification object:NSApp];
@@ -252,21 +278,77 @@ bool rc_desktop_paste_socket(char *path, size_t capacity) {
     }
 }
 
+static NSURL *paste_host_url(NSBundle *client) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSURL *legacy = rc_sibling_app(client, @"RookieClipPasteHost");
+    if (!legacy || [files fileExistsAtPath:legacy.path]) return legacy;
+
+    // The copy in Application Support keeps the same ad-hoc identity across
+    // Sparkle updates. Never replace an existing, authorized helper.
+    NSURL *source = [[client.bundleURL URLByAppendingPathComponent:@"Contents/Helpers"]
+        URLByAppendingPathComponent:legacy.lastPathComponent];
+    NSURL *support = [files URLsForDirectory:NSApplicationSupportDirectory
+                                  inDomains:NSUserDomainMask].firstObject;
+    NSString *name = [client objectForInfoDictionaryKey:@"CFBundleName"];
+    if (!support || !name.length || ![name isEqualToString:name.lastPathComponent]) return nil;
+    NSURL *parent = [[support URLByAppendingPathComponent:name] URLByAppendingPathComponent:@"Helpers"];
+    NSURL *destination = [parent URLByAppendingPathComponent:legacy.lastPathComponent];
+    if ([files fileExistsAtPath:destination.path]) return destination;
+    NSDictionary *permissions = @{NSFilePosixPermissions: @(0700)};
+    if (![files createDirectoryAtURL:parent withIntermediateDirectories:YES
+                           attributes:permissions error:NULL]) return nil;
+    NSURL *stage = [parent URLByAppendingPathComponent:
+        [@".paste-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+    if (![files createDirectoryAtURL:stage withIntermediateDirectories:NO
+                           attributes:permissions error:NULL]) return nil;
+    NSURL *copy = [stage URLByAppendingPathComponent:legacy.lastPathComponent];
+    BOOL installed = [files copyItemAtURL:source toURL:copy error:NULL] &&
+        (renamex_np(copy.fileSystemRepresentation, destination.fileSystemRepresentation, RENAME_EXCL) == 0 ||
+         errno == EEXIST);
+    [files removeItemAtURL:stage error:NULL];
+    return installed ? destination : nil;
+}
+
+static NSRunningApplication *pasteProcess;
+static BOOL launchingPaste;
+static NSTimeInterval pasteAttempt;
+
 void rc_desktop_start_paste_host(void) {
+    if (!rc_desktop_hosts_paste() || launchingPaste || (pasteProcess && !pasteProcess.isTerminated)) return;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (pasteAttempt && now - pasteAttempt < 2) return;
+    pasteAttempt = now;
     const char *isolated = getenv("ROOKIECLIP_DB_PATH");
     if (isolated && *isolated) return;
     NSBundle *client = NSBundle.mainBundle;
-    NSURL *url = rc_sibling_app(client, @"RookieClipPasteHost");
+    NSURL *url = paste_host_url(client);
     NSBundle *host = url ? [NSBundle bundleWithURL:url] : nil;
     NSString *identifier = host.bundleIdentifier;
-    if (!identifier || [NSRunningApplication runningApplicationsWithBundleIdentifier:identifier].count) return;
+    if (!identifier || ![[host objectForInfoDictionaryKey:@"RookieClipDesktopBundleID"]
+            isEqualToString:client.bundleIdentifier] ||
+        ![[host objectForInfoDictionaryKey:@"RookieClipPasteSocket"]
+            isEqualToString:[client objectForInfoDictionaryKey:@"RookieClipPasteSocket"]]) {
+        NSLog(@"RookieClip could not locate its paste helper");
+        return;
+    }
+    for (NSRunningApplication *process in [NSRunningApplication runningApplicationsWithBundleIdentifier:identifier]) {
+        if ([process.bundleURL.URLByResolvingSymlinksInPath.path
+                isEqualToString:url.URLByResolvingSymlinksInPath.path]) {
+            pasteProcess = process;
+            return;
+        }
+    }
+    launchingPaste = YES;
     NSWorkspaceOpenConfiguration *options = [NSWorkspaceOpenConfiguration configuration];
     options.activates = NO;
-    options.arguments = @[@"--paste-only"];
+    options.arguments = @[@"--paste-only", @"--desktop-pid", @(getpid()).stringValue];
     [NSWorkspace.sharedWorkspace openApplicationAtURL:url configuration:options
         completionHandler:^(NSRunningApplication *app, NSError *error) {
-            (void)app;
-            if (error) NSLog(@"RookieClip paste host: %@", error);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                launchingPaste = NO;
+                pasteProcess = app;
+                if (error) NSLog(@"RookieClip paste host: %@", error);
+            });
         }];
 }
 
@@ -281,6 +363,11 @@ void rc_desktop_clear_hotkey(void *opaque) {
 
 void rc_desktop_destroy(void *opaque) {
     RCDesktopShell *shell = CFBridgingRelease(opaque);
+    if (shell.hosted && bridge) {
+        CFMessagePortInvalidate(bridge);
+        CFRelease(bridge);
+        bridge = NULL;
+    }
     rc_desktop_clear_hotkey((__bridge void *)shell);
     if (shell.eventHandler) {
         RemoveEventHandler(shell.eventHandler);
@@ -296,11 +383,17 @@ void rc_desktop_destroy(void *opaque) {
 }
 
 bool rc_desktop_has_menu_bar_item(void *opaque) {
-    return ((__bridge RCDesktopShell *)opaque).item != nil;
+    RCDesktopShell *shell = (__bridge RCDesktopShell *)opaque;
+    return shell.hosted || shell.item != nil;
 }
 
 void rc_desktop_update_tray_menu(void *opaque, bool enabled, bool startupReady, bool privateReady) {
     RCDesktopShell *shell = (__bridge RCDesktopShell *)opaque;
+    if (shell.hosted) {
+        uint32_t state = (shell.menuState & 8) | enabled | (startupReady << 1) | (privateReady << 2);
+        if (state != shell.menuState && send_host(RcMenu, state, 0) == 0) shell.menuState = state;
+        return;
+    }
     shell.startup.state = enabled ? NSControlStateValueOn : NSControlStateValueOff;
     shell.startup.enabled = startupReady;
     shell.privacy.enabled = privateReady;
@@ -309,6 +402,11 @@ void rc_desktop_update_tray_menu(void *opaque, bool enabled, bool startupReady, 
 void rc_desktop_set_private_mode(void *opaque, bool enabled) {
     RCDesktopShell *shell = (__bridge RCDesktopShell *)opaque;
     update_status_button(shell.item.button, enabled);
+    if (shell.hosted) {
+        shell.menuState = (shell.menuState & 7) | (enabled << 3);
+        send_host(RcMenu, shell.menuState, 0);
+        return;
+    }
     shell.privacy.state = enabled ? NSControlStateValueOn : NSControlStateValueOff;
 }
 
@@ -343,6 +441,7 @@ static int hotkey_code(uint32_t key) {
 
 bool rc_desktop_register_hotkey(void *opaque, uint32_t modifiers, uint32_t key) {
     RCDesktopShell *shell = (__bridge RCDesktopShell *)opaque;
+    if (shell.hosted) return send_host(RcRegister, modifiers, key) == 1;
     int code = hotkey_code(key);
     if (!shell.eventHandler || code < 0) {
         return false;
@@ -462,11 +561,34 @@ static bool configure_glass_titlebar(NSWindow *window, RCDesktopShell *quickShel
 }
 
 void rc_desktop_configure_titlebar(void *view) {
-    configure_glass_titlebar(window_for(view), nil);
+    NSWindow *window = window_for(view);
+    if (!window) return;
+    configure_glass_titlebar(window, nil);
+    window.collectionBehavior = (window.collectionBehavior & ~NSWindowCollectionBehaviorCanJoinAllSpaces)
+        | NSWindowCollectionBehaviorMoveToActiveSpace;
+    if (NSApp.activationPolicy != NSApplicationActivationPolicyRegular)
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+    // Activation policy changes and status-menu dismissal are asynchronous.
+    // Only retry for the same visible manager, never for the quick panel.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!window.isVisible || window.isMiniaturized || window.isKeyWindow ||
+            NSApp.activationPolicy != NSApplicationActivationPolicyRegular) return;
+        [NSApp unhide:nil];
+        [NSRunningApplication.currentApplication activateWithOptions:NSApplicationActivateAllWindows];
+        [window makeKeyAndOrderFront:nil];
+        [window orderFrontRegardless];
+    });
 }
 
 bool rc_desktop_visible(void *view) {
     return window_for(view).isVisible;
+}
+
+bool rc_desktop_blocks_update(void *view) {
+    NSWindow *window = window_for(view);
+    // A Slint window may still be mapped after AppKit orders it out.
+    // Preserve minimized/hidden work and any open sheets.
+    return !window || window.isVisible || window.isMiniaturized || NSApp.isHidden || window.attachedSheet;
 }
 
 bool rc_desktop_active(void *view) {
@@ -487,6 +609,7 @@ void rc_desktop_activate(void *view) {
         if (window.isMiniaturized) {
             [window deminiaturize:nil];
         }
+        if (NSApp.isHidden) [NSApp unhide:nil];
         activate_self();
         [window makeKeyAndOrderFront:nil];
     }
@@ -623,6 +746,7 @@ bool rc_desktop_startup_supported(void) {
 }
 
 bool rc_desktop_startup_needs_approval(void) {
+    if (rc_is_worker()) return send_host(RcApproval, 0, 0) == 1;
     if (@available(macOS 13.0, *)) {
         return rc_desktop_startup_supported() &&
                SMAppService.mainAppService.status == SMAppServiceStatusRequiresApproval;
@@ -631,6 +755,7 @@ bool rc_desktop_startup_needs_approval(void) {
 }
 
 int32_t rc_desktop_set_startup(bool enabled) {
+    if (rc_is_worker()) return send_host(RcLogin, enabled, 0);
     @autoreleasepool {
         if (@available(macOS 13.0, *)) {
             if (!rc_desktop_startup_supported()) {
@@ -688,3 +813,5 @@ bool rc_desktop_app_icon(const char *path, uint8_t *rgba, size_t size) {
         return image != NULL;
     }
 }
+
+#include "resident.inc"

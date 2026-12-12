@@ -71,14 +71,23 @@ pub(in crate::desktop) fn uses_paste_host() -> bool {
     unsafe { native::rc_desktop_hosts_paste() }
 }
 
+pub(in crate::desktop) enum PasteResult {
+    Sent,
+    NeedsAccess,
+    Failed,
+}
+
 struct PasteRequest {
     target: i32,
     sequence: u32,
     issued_at: u32,
-    reply: mpsc::Sender<bool>,
+    reply: mpsc::Sender<PasteResult>,
 }
 
-pub(in crate::desktop) fn submit_paste(target: Target, sequence: u32) -> Option<Receiver<bool>> {
+pub(in crate::desktop) fn submit_paste(
+    target: Target,
+    sequence: u32,
+) -> Option<Receiver<PasteResult>> {
     static WORKER: OnceLock<Option<SyncSender<PasteRequest>>> = OnceLock::new();
     let worker = WORKER
         .get_or_init(|| {
@@ -87,7 +96,7 @@ pub(in crate::desktop) fn submit_paste(target: Target, sequence: u32) -> Option<
                 .name("paste-host".into())
                 .spawn(move || {
                     for request in requests {
-                        let result = send_paste(&request).unwrap_or(false);
+                        let result = send_paste(&request).unwrap_or(PasteResult::Failed);
                         let _ = request.reply.send(result);
                     }
                 })
@@ -110,10 +119,10 @@ pub(in crate::desktop) fn submit_paste(target: Target, sequence: u32) -> Option<
     Some(result)
 }
 
-fn send_paste(request: &PasteRequest) -> std::io::Result<bool> {
+fn send_paste(request: &PasteRequest) -> std::io::Result<PasteResult> {
     let mut path = [0; 104];
     if !unsafe { native::rc_desktop_paste_socket(path.as_mut_ptr(), path.len()) } {
-        return Ok(false);
+        return Ok(PasteResult::Failed);
     }
     let bytes = unsafe { CStr::from_ptr(path.as_ptr()) }.to_bytes();
     let path = Path::new(std::ffi::OsStr::from_bytes(bytes));
@@ -129,11 +138,15 @@ fn send_paste(request: &PasteRequest) -> std::io::Result<bool> {
         request.issued_at,
     ];
     let mut message = [0; 16];
-    for (buffer, value) in message.chunks_exact_mut(4).zip(fields) {
+    for (buffer, value) in message.as_chunks_mut::<4>().0.iter_mut().zip(fields) {
         buffer.copy_from_slice(&value.to_le_bytes());
     }
     socket.write_all(&message)?;
     let mut result = [0];
     socket.read_exact(&mut result)?;
-    Ok(result[0] == 1)
+    Ok(match result[0] {
+        1 => PasteResult::Sent,
+        2 => PasteResult::NeedsAccess,
+        _ => PasteResult::Failed,
+    })
 }

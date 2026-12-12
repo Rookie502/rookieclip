@@ -4,6 +4,7 @@ use std::ptr::NonNull;
 use crate::update_activity::UpdateStatus;
 
 unsafe extern "C" {
+    pub(in crate::desktop) fn rc_macos_update_waiting(reason: *const std::ffi::c_char);
     fn rc_macos_update_start() -> *mut c_void;
     fn rc_macos_update_ready(context: *mut c_void) -> bool;
     fn rc_macos_update_status(context: *mut c_void) -> u32;
@@ -78,4 +79,23 @@ pub(crate) fn relaunch_in_background() -> Option<bool> {
 
 fn isolated_profile() -> bool {
     std::env::var_os("ROOKIECLIP_DB_PATH").is_some_and(|path| !path.is_empty())
+}
+
+static CAPTURE: std::sync::Mutex<Option<rookieclip_core::clipboard::UpdateCapture>> =
+    std::sync::Mutex::new(None);
+
+#[unsafe(no_mangle)]
+extern "C" fn rc_bridge_begin(sequence: u32) {
+    if let Ok(database) = crate::history_path() {
+        if let Ok(mut current) = CAPTURE.lock() {
+            *current = rookieclip_core::clipboard::UpdateCapture::start(database, sequence).ok();
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rc_bridge_end() {
+    if let Ok(mut current) = CAPTURE.lock() {
+        current.take();
+    }
 }

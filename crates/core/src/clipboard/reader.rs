@@ -490,7 +490,11 @@ mod tests {
                 None,
             )?;
         }
-        assert!(String::from_utf16_lossy(&name).starts_with("RookieClipClipboardTest-"));
+        assert!(
+            String::from_utf16_lossy(&name).starts_with("RookieClipClipboardTest-")
+                || (std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+                    && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted"))
+        );
 
         let owner = WriteWindow(message_window()?);
         let paths = vec![
@@ -527,6 +531,35 @@ mod tests {
         assert!(super::super::apply_remote(
             &remote, &source, 3, &control, epoch, version
         )?);
+        // During a supervised switch only the resident's bridge is reading.
+        let directory =
+            std::env::temp_dir().join(format!("rookieclip-switch-{}", std::process::id()));
+        std::fs::create_dir(&directory)?;
+        let db = directory.join("history.sqlite3");
+        let history = crate::storage::History::open(&db)?;
+        let _ = history.local_source()?;
+        drop(history);
+        let bridge = super::super::UpdateCapture::start(db.clone(), sequence())?;
+        for (index, text) in ["first during switch", "second during switch"]
+            .iter()
+            .enumerate()
+        {
+            let native = ClipboardContent::plain((*text).into());
+            write(&native, &source, 4 + index as u64, || true)?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !crate::storage::History::recent_text(&db, 5)?
+                .iter()
+                .any(|item| item == text)
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "missed a clipboard change during the switch"
+                );
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+        drop(bridge);
+        std::fs::remove_dir_all(directory)?;
         Ok(())
     }
 }

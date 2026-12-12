@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::{mpsc::Sender, Mutex};
 use std::time::Duration;
 
+use semver::Version;
 use serde::Deserialize;
 use ureq::{Agent, Proxy};
 use velopack::{bundle::Manifest, sources::UpdateSource, Error, VelopackAsset, VelopackAssetFeed};
@@ -17,7 +18,9 @@ use windows::Win32::Networking::WinHttp::{
 
 #[derive(Deserialize)]
 struct Release {
-    published_at: String,
+    tag_name: String,
+    prerelease: bool,
+    draft: bool,
     assets: Vec<Asset>,
 }
 
@@ -129,43 +132,84 @@ fn fetch(url: &str, stage: &str, seconds: u64) -> Result<ureq::Body, Error> {
         })
 }
 
+fn release_version(release: &Release, current: &Version) -> Option<Version> {
+    let version = Version::parse(release.tag_name.strip_prefix('v')?).ok()?;
+    if release.draft || (current.pre.is_empty() && (release.prerelease || !version.pre.is_empty()))
+    {
+        return None;
+    }
+    Some(version)
+}
+
+fn select_release(
+    releases: Vec<Release>,
+    current: &Version,
+    filename: &str,
+) -> Option<(Version, Release)> {
+    releases
+        .into_iter()
+        .filter(|release| release.assets.iter().any(|asset| asset.name == filename))
+        .filter_map(|release| Some((release_version(&release, current)?, release)))
+        .max_by(|(left, _), (right, _)| left.cmp_precedence(right))
+}
+
 impl UpdateSource for Github {
     fn get_release_feed(
         &self,
         channel: &str,
-        _: &Manifest,
+        app: &Manifest,
         _: &str,
     ) -> Result<VelopackAssetFeed, Error> {
         let repo = super::REPOSITORY
             .trim_end_matches('/')
             .strip_prefix("https://github.com/")
             .ok_or_else(|| Error::Other("invalid GitHub repository".into()))?;
-        let api = format!("https://api.github.com/repos/{repo}/releases?per_page=10&page=1");
-        let mut releases: Vec<Release> =
-            serde_json::from_reader(fetch(&api, "releases", 30)?.into_reader().take(4 << 20))?;
-        releases.sort_by(|a, b| b.published_at.cmp(&a.published_at));
-        let filename = format!("releases.{channel}.json");
-        let prefix = format!("https://github.com/{repo}/releases/download/");
-        for release in releases {
-            let Some(index) = release.assets.iter().find(|a| a.name == filename) else {
-                continue;
-            };
-            if release
-                .assets
-                .iter()
-                .any(|a| !a.browser_download_url.starts_with(&prefix))
-            {
-                return Err(Error::InvalidPackage("unexpected release URL".into()));
-            }
-            let feed = serde_json::from_reader(
-                fetch(&index.browser_download_url, "manifest", 45)?
+        let api = format!("https://api.github.com/repos/{repo}/releases");
+        let current = &app.version;
+        let releases: Vec<Release> = if current.pre.is_empty() {
+            vec![serde_json::from_reader(
+                fetch(&format!("{api}/latest"), "releases", 30)?
                     .into_reader()
                     .take(4 << 20),
-            )?;
-            *self.assets.lock().unwrap() = release.assets;
-            return Ok(feed);
+            )?]
+        } else {
+            serde_json::from_reader(
+                fetch(&format!("{api}?per_page=10&page=1"), "releases", 30)?
+                    .into_reader()
+                    .take(4 << 20),
+            )?
+        };
+        let filename = format!("releases.{channel}.json");
+        let (target, release) = select_release(releases, current, &filename)
+            .ok_or_else(|| Error::Other("missing Windows update channel".into()))?;
+        let prefix = format!(
+            "https://github.com/{repo}/releases/download/{}/",
+            release.tag_name
+        );
+        if release
+            .assets
+            .iter()
+            .any(|a| !a.browser_download_url.starts_with(&prefix))
+        {
+            return Err(Error::InvalidPackage("unexpected release URL".into()));
         }
-        Err(Error::Other("missing Windows update channel".into()))
+        let index = release
+            .assets
+            .iter()
+            .find(|asset| asset.name == filename)
+            .ok_or_else(|| Error::Other("missing Windows update manifest".into()))?;
+        let mut feed: VelopackAssetFeed = serde_json::from_reader(
+            fetch(&index.browser_download_url, "manifest", 45)?
+                .into_reader()
+                .take(4 << 20),
+        )?;
+        // A stable manifest can contain the last beta as a patch baseline.
+        // Only the full package for the selected tag is an installation target.
+        feed.Assets.retain(|asset| {
+            !asset.Type.eq_ignore_ascii_case("Full") || asset.Version == target.to_string()
+        });
+        *self.assets.lock().unwrap() = release.assets;
+        Ok(feed)
     }
 
     fn download_release_entry(
@@ -202,8 +246,12 @@ mod tests {
     #[ignore = "reads the public GitHub preview feed and downloads one delta"]
     fn fetch_public_preview() {
         let source = Github::default();
+        let installed = Manifest {
+            version: Version::parse("0.1.0-beta.9").unwrap(),
+            ..Manifest::default()
+        };
         let feed = source
-            .get_release_feed("win-preview", &Manifest::default(), "")
+            .get_release_feed("win-preview", &installed, "")
             .unwrap();
         let asset = feed
             .Assets
@@ -218,6 +266,37 @@ mod tests {
         downloaded.unwrap();
         assert_eq!(size.unwrap(), asset.Size);
         println!("Windows preview {}: {} bytes", asset.Version, asset.Size);
+    }
+
+    #[test]
+    fn beta_graduates_to_stable_and_stable_skips_previews() {
+        let select = |installed: &str, tags: &[&str]| {
+            let releases = tags
+                .iter()
+                .map(|tag| Release {
+                    tag_name: format!("v{tag}"),
+                    prerelease: tag.contains('-'),
+                    draft: false,
+                    assets: vec![Asset {
+                        name: "index".into(),
+                        browser_download_url: String::new(),
+                    }],
+                })
+                .collect();
+            select_release(releases, &Version::parse(installed).unwrap(), "index")
+                .unwrap()
+                .0
+                .to_string()
+        };
+        assert_eq!(
+            select("0.1.0-beta.11", &["0.1.0", "0.1.0-beta.99"]),
+            "0.1.0"
+        );
+        assert_eq!(
+            select("0.1.0-beta.9", &["0.1.0-beta.10", "0.1.0-beta.9"]),
+            "0.1.0-beta.10"
+        );
+        assert_eq!(select("0.1.0", &["0.2.0-beta.1", "0.1.1"]), "0.1.1");
     }
 
     #[test]

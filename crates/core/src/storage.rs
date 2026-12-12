@@ -193,7 +193,7 @@ pub struct History(Connection, PathBuf);
 
 impl History {
     /// A supervised restart must preserve the previous build's ability to open this database.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn check_update_schema(path: &Path) -> Result<()> {
         if schema_version(&open_reader(path)?)? == SCHEMA_VERSION {
             return Ok(());

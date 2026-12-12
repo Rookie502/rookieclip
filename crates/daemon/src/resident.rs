@@ -412,7 +412,7 @@ fn remove_startup_entry(host: &Path) {
     }
 }
 
-fn instance_lock(directory: &Path) -> io::Result<File> {
+pub(crate) fn instance_lock(directory: &Path) -> io::Result<File> {
     OpenOptions::new()
         .create(true)
         .truncate(false)

@@ -3839,7 +3839,7 @@ dependencies = [
 
 [[package]]
 name = "rookieclip-core"
-version = "0.1.0-beta.11"
+version = "0.1.0-beta.12"
 dependencies = [
  "cc",
  "image",
@@ -3859,12 +3859,13 @@ dependencies = [
 
 [[package]]
 name = "rookieclip-daemon"
-version = "0.1.0-beta.11"
+version = "0.1.0-beta.12"
 dependencies = [
  "cc",
  "embed-resource",
  "raw-window-handle",
  "rookieclip-core",
+ "semver",
  "serde",
  "serde_json",
  "slint",

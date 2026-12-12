@@ -99,8 +99,43 @@ def write_checksum(path):
     return checksum
 
 
+def create_launcher(destination, executable, desktop, identifier, display_name, paste_name, seed=None):
+    """Seal a fixed launcher. Only the initial DMG needs the desktop seed."""
+    contents = destination / "Contents"
+    binary = contents / "MacOS" / "rookieclip-launcher"
+    binary.parent.mkdir(parents=True)
+    shutil.copy2(executable, binary)
+    resources = contents / "Resources"
+    resources.mkdir()
+    for name in (f"{APP_NAME}.icns", "THIRD-PARTY-NOTICES.txt", "LICENSE"):
+        source = desktop / "Contents/Resources" / name
+        if source.is_file():
+            shutil.copy2(source, resources / name)
+    if seed:
+        run("ditto", str(seed), str(contents / "Helpers" / f"{display_name}.app"))
+    (contents / "Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleIdentifier": f"{identifier}.launcher",
+        "CFBundleDisplayName": display_name,
+        "CFBundleName": display_name,
+        "CFBundleExecutable": binary.name,
+        "CFBundleIconFile": f"{APP_NAME}.icns",
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundlePackageType": "APPL",
+        "CFBundleVersion": "1",
+        "CFBundleShortVersionString": "1.0",
+        "LSMinimumSystemVersion": "13.0",
+        "LSUIElement": True,
+        "RookieClipRuntime": display_name,
+        "RookieClipDesktopBundleID": identifier,
+        "RookieClipLauncher": True,
+        "RookieClipPasteHost": paste_name,
+    }))
+    run("codesign", "--force", "--sign", "-", "--options", "runtime", str(destination))
+    run("codesign", "--verify", "--deep", "--strict", str(destination))
+
+
 def create_app(volume, executable, version, identifier, documents, notices_text, sparkle=None,
-               *, app_name=APP_NAME, plist_overrides=None, identity=None):
+               *, app_name=APP_NAME, plist_overrides=None, identity=None, paste_arch=None):
     app = volume / f"{app_name}.app"
     contents = app / "Contents"
     binaries = contents / "MacOS"
@@ -147,6 +182,10 @@ def create_app(volume, executable, version, identifier, documents, notices_text,
             "SURequireSignedFeed": True,
             "SUSignedFeedFailureExpirationInterval": 0,
         }
+    if paste_arch:
+        update_settings.update(RookieClipRuntime=app_name, RookieClipDesktopBundleID=identifier)
+        create_launcher(contents / "Helpers/RookieClip Launcher.app", executable, app, identifier,
+                        app_name, plist_overrides["RookieClipPasteHost"])
     if identity:
         identity_id = f"{identifier}.identity-host"
         update_settings.update(identity_settings(identity.name, identity_id, identity.socket_name, public_key))
@@ -170,6 +209,10 @@ def create_app(volume, executable, version, identifier, documents, notices_text,
             **update_settings,
             **(plist_overrides or {}),
         }, stream)
+    if paste_arch:
+        create_paste_host(contents / "Helpers", paste_arch, Path(plist_overrides["RookieClipPasteHost"]).stem,
+                          f"{identifier}.paste-host", plist_overrides["RookieClipPasteSocket"],
+                          app, identifier, embedded=True)
     run("codesign", "--force", "--sign", "-", str(daemon))
     flags = ()
     if identity:
@@ -186,7 +229,7 @@ def create_app(volume, executable, version, identifier, documents, notices_text,
 
 
 def create_paste_host(volume, architecture, name, identifier, socket_name, desktop, desktop_id,
-                      *, executable=None):
+                      *, executable=None, embedded=False):
     app = volume / f"{name}.app"
     contents = app / "Contents"
     binaries = contents / "MacOS"
@@ -220,6 +263,7 @@ def create_paste_host(volume, architecture, name, identifier, socket_name, deskt
             "RookieClipPasteSocket": socket_name,
             "RookieClipDesktopApp": desktop.name,
             "RookieClipDesktopBundleID": desktop_id,
+            **({"RookieClipInstalledHelper": True} if embedded else {}),
         }, stream)
     run("codesign", "--force", "--sign", "-", str(app))
     run("codesign", "--verify", "--deep", "--strict", str(app))
@@ -409,8 +453,7 @@ def main():
         if args.installer:
             volume = staging / "volume"
             volume.mkdir()
-            # A Sparkle update archive contains only the replaceable desktop app.
-            # The paste host is installed from the initial disk image.
+            # Seal the helper template inside the desktop before signing it.
             socket_name = PASTE_SOCKET
             if args.bundle_id != DEFAULT_BUNDLE_ID:
                 bundle_hash = hashlib.sha256(args.bundle_id.encode()).hexdigest()[:12]
@@ -420,10 +463,14 @@ def main():
             if args.identity_host:
                 bundle_hash = hashlib.sha256(args.bundle_id.encode()).hexdigest()[:12]
                 identity = IdentityTemplate(identity_executable, architecture, f"rc-id-{bundle_hash}", seed)
-            app = create_app(volume, executable, version, args.bundle_id, documents, notices_text,
-                             sparkle, plist_overrides=host_settings, identity=identity)
-            create_paste_host(volume, architecture, PASTE_HOST_NAME, f"{args.bundle_id}.paste-host",
-                              socket_name, app, args.bundle_id)
+            payload = staging / "payload"
+            payload.mkdir()
+            app = create_app(payload, executable, version, args.bundle_id, documents, notices_text,
+                             sparkle, plist_overrides=host_settings, identity=identity,
+                             paste_arch=architecture)
+            create_launcher(volume / f"{APP_NAME}.app", executable, app, args.bundle_id, APP_NAME,
+                            host_settings["RookieClipPasteHost"], seed=app)
+            (volume / "Applications").symlink_to("/Applications")
             disk_image = staging / f"{name}.dmg"
             run("hdiutil", "create", "-srcfolder", str(volume), "-volname", APP_NAME,
                 "-format", "UDZO", str(disk_image))

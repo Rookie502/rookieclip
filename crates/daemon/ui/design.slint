@@ -1,3 +1,5 @@
+import { LineEdit } from "std-widgets.slint";
+
 export global Theme {
     in property <bool> dark;
     in property <bool> macos;
@@ -26,6 +28,42 @@ export global Theme {
     out property <length> control: 34px * scale;
     out property <duration> feedback-duration: reduce-motion ? 0ms : 125ms;
     out property <duration> entrance-duration: reduce-motion ? 0ms : 160ms;
+}
+
+// Keep the platform editor (IME, selection, shortcuts and accessibility).
+// Clip its square bezel inside a single rounded focus outline.
+export component FieldInput inherits Rectangle {
+    in-out property <string> text <=> editor.text;
+    in property <string> placeholder-text;
+    in property <bool> enabled: true;
+    in property <string> label;
+    out property <bool> has-focus: editor.has-focus;
+    callback edited(string);
+    callback accepted(string);
+    forward-focus: editor;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    min-width: 12 * Theme.unit;
+    min-height: Theme.control;
+    border-radius: Theme.radius;
+    clip: true;
+    editor := LineEdit {
+        x: -2px;
+        y: -2px;
+        width: parent.width + 4px;
+        height: parent.height + 4px;
+        accessible-label: root.label;
+        placeholder-text: root.placeholder-text;
+        enabled: root.enabled;
+        edited(value) => { root.edited(value); }
+        accepted(value) => { root.accepted(value); }
+    }
+    Rectangle {
+        border-radius: Theme.radius;
+        border-width: root.has-focus ? 2px : 1px;
+        border-color: root.has-focus ? Theme.active : Theme.line;
+        animate border-color { duration: Theme.feedback-duration; easing: ease-out; }
+    }
 }
 
 export component ActionButton inherits Rectangle {

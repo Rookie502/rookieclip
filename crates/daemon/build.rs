@@ -23,6 +23,8 @@ fn main() {
     }
     if target.as_deref() == Ok("macos") {
         let desktop_source = "src/desktop/macos/desktop.m";
+        println!("cargo:rerun-if-changed=src/desktop/macos/resident.inc");
+        println!("cargo:rerun-if-changed=src/desktop/macos/resident.h");
         let update_source = "src/desktop/macos/updates.m";
         println!("cargo:rerun-if-changed={desktop_source}");
         println!("cargo:rerun-if-changed={update_source}");

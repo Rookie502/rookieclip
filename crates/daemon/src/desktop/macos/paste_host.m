@@ -27,7 +27,7 @@
 @property(nonatomic) pid_t armedClient;
 @property(nonatomic) BOOL prompted;
 - (void)activated:(NSNotification *)notification;
-- (bool)paste:(RCPasteRequest)request fromClient:(pid_t)peer;
+- (uint8_t)paste:(RCPasteRequest)request fromClient:(pid_t)peer;
 @end
 
 static bool private_directory(NSString *path) {
@@ -73,7 +73,7 @@ static bool validates_client_code(pid_t pid) {
     [self rememberActivation:notification.userInfo[NSWorkspaceApplicationKey]];
 }
 
-- (bool)paste:(RCPasteRequest)request fromClient:(pid_t)peer {
+- (uint8_t)paste:(RCPasteRequest)request fromClient:(pid_t)peer {
     uint32_t now = (uint32_t)(uint64_t)(NSDate.date.timeIntervalSince1970 * 1000.0);
     if (request.version != RCPasteProtocolVersion || request.targetPID <= 0 ||
         (uint32_t)(now - request.issuedAtMs) > 600 ||
@@ -90,8 +90,37 @@ static bool validates_client_code(pid_t pid) {
             self.prompted = YES;
             AXIsProcessTrustedWithOptions(
                 (__bridge CFDictionaryRef)@{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES});
+            // A newly granted AX permission can be cached as denied in an
+            // already running ad-hoc process. Refresh this helper on its own.
+            NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 180;
+            [NSTimer scheduledTimerWithTimeInterval:3 repeats:YES block:^(NSTimer *timer) {
+                if (AXIsProcessTrusted()) {
+                    [timer invalidate];
+                    return;
+                }
+                NSRunningApplication *desktop = [NSRunningApplication
+                    runningApplicationWithProcessIdentifier:peer];
+                if (![self isClient:desktop] || desktop.isTerminated || NSProcessInfo.processInfo.systemUptime > deadline) {
+                    [timer invalidate];
+                    self.prompted = NO;
+                    return;
+                }
+                NSTask *probe = [NSTask new];
+                probe.executableURL = NSBundle.mainBundle.executableURL;
+                probe.arguments = @[@"--check-accessibility"];
+                probe.terminationHandler = ^(NSTask *task) {
+                    if (task.terminationStatus != 0) return;
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (!timer.valid) return;
+                        [timer invalidate];
+                        // The desktop will relaunch this exact installed copy.
+                        [NSApp terminate:nil];
+                    });
+                };
+                [probe launchAndReturnError:NULL];
+            }];
         }
-        return false;
+        return 2; // Access requested; the desktop can explain the next step.
     }
     CGEventRef down = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_V, true);
     CGEventRef up = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_V, false);
@@ -160,7 +189,7 @@ static bool validates_client_code(pid_t pid) {
                         __block uint8_t accepted = 0;
                         dispatch_sync(dispatch_get_main_queue(), ^{
                             RCPasteHost *active = host;
-                            accepted = active && [active paste:request fromClient:pid];
+                            accepted = [active paste:request fromClient:pid];
                         });
                         response = accepted;
                     }
@@ -180,6 +209,21 @@ static bool validates_client_code(pid_t pid) {
     NSBundle *bundle = NSBundle.mainBundle;
     self.clientURL = rc_sibling_app(bundle, @"RookieClipDesktopApp").URLByResolvingSymlinksInPath;
     self.clientID = [bundle objectForInfoDictionaryKey:@"RookieClipDesktopBundleID"];
+    if ([[bundle objectForInfoDictionaryKey:@"RookieClipInstalledHelper"] boolValue]) {
+        NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
+        NSUInteger index = [args indexOfObject:@"--desktop-pid"];
+        pid_t pid = index != NSNotFound && index + 1 < args.count ? args[index + 1].intValue : 0;
+        NSRunningApplication *desktop = pid > 0 ?
+            [NSRunningApplication runningApplicationWithProcessIdentifier:pid] : nil;
+        if (![desktop.bundleIdentifier isEqualToString:self.clientID] ||
+            ![desktop.bundleURL.lastPathComponent isEqualToString:
+                [bundle objectForInfoDictionaryKey:@"RookieClipDesktopApp"]] ||
+            !validates_client_code(pid)) {
+            [NSApp terminate:nil];
+            return;
+        }
+        self.clientURL = desktop.bundleURL.URLByResolvingSymlinksInPath;
+    }
     self.socketPath = rc_paste_socket_path(bundle);
     if (!self.clientURL || !self.clientID || ![self listen]) {
         NSLog(@"RookieClip could not start its local paste service");
@@ -195,7 +239,7 @@ static bool validates_client_code(pid_t pid) {
         options.activates = NO;
         options.arguments = @[@"--panel"];
         [workspace openApplicationAtURL:self.clientURL configuration:options
-            completionHandler:^(NSRunningApplication *app, NSError *error) {
+            completionHandler:^(NSRunningApplication * __unused app, NSError *error) {
                 if (error) NSLog(@"RookieClip desktop: %@", error);
             }];
     }
@@ -212,7 +256,9 @@ static bool validates_client_code(pid_t pid) {
 
 @end
 
-int main(void) {
+int main(int argc, const char **argv) {
+    if (argc == 2 && strcmp(argv[1], "--check-accessibility") == 0)
+        return AXIsProcessTrusted() ? 0 : 1;
     @autoreleasepool {
         NSApplication *application = NSApplication.sharedApplication;
         __attribute__((objc_precise_lifetime)) RCPasteHost *host = [RCPasteHost new];

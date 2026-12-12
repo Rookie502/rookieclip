@@ -1,0 +1,76 @@
+name: Publish update feeds
+
+on:
+  release:
+    types: [published, released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag to verify and promote
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rookieclip-public-update-feeds
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: macos-preview
+          path: feeds
+      - name: Validate the Windows packages and both signed Sparkle updates
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]
+          gh api "repos/$GH_REPO/releases/tags/$TAG" > release.json
+          gh release download "$TAG" --dir assets --pattern 'appcast-*.xml' --pattern '*.app.zip' \
+            --pattern 'releases.win-preview.json' --pattern '*.nupkg'
+          python3 scripts/publish-update-feeds.py release.json assets feeds --repository "$GH_REPO"
+      - name: Promote the stable release and atomically advance the preview feeds
+        working-directory: feeds
+        run: |
+          set -euo pipefail
+          if [[ "$TAG" != *-* ]]; then
+            gh release edit "$TAG" --latest
+            test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$TAG"
+          fi
+          git add -- appcast-arm64.xml appcast-x86_64.xml
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "Publish signed RookieClip $TAG update feeds"
+            git push origin HEAD:refs/heads/macos-preview
+          fi
+      - name: Confirm the public client URLs serve the verified files
+        run: |
+          set -euo pipefail
+          check_file() {
+            for attempt in {1..12}; do
+              if curl -fsSL --max-time 20 "$1" -o downloaded && cmp -s downloaded "$2"; then return 0; fi
+              sleep 10
+            done
+            return 1
+          }
+          check_file "https://github.com/$GH_REPO/releases/download/$TAG/releases.win-preview.json" assets/releases.win-preview.json
+          for arch in arm64 x86_64; do
+            name="appcast-$arch.xml"
+            check_file "https://raw.githubusercontent.com/$GH_REPO/macos-preview/$name" "assets/$name"
+            if [[ "$TAG" != *-* ]]; then
+              check_file "https://github.com/$GH_REPO/releases/latest/download/$name" "assets/$name"
+            fi
+          done

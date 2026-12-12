@@ -51,11 +51,13 @@ rookieclip/
 
 ## 安装和运行 macOS 版
 
-打开 `.dmg`，将 `RookieClip.app` 和 `RookieClip Paste Host.app` 安装到同一个可写目录，例如当前用户的 `~/Applications`，再打开 `RookieClip.app`。它会在后台启动粘贴母程序。Apple 芯片选择 `arm64`，Intel 芯片选择 `x86_64`。 [GitHub Releases](https://github.com/Rookie502/rookieclip/releases)
+打开新版单应用 DMG，将 `RookieClip.app` 拖入「应用程序」或当前用户的 `~/Applications`，再打开它。首次启动会将桌面子程序和粘贴助手部署到用户数据目录。菜单栏和全局快捷键由固定入口持有。Apple 芯片选择 `arm64`，Intel 芯片选择 `x86_64`。 [GitHub Releases](https://github.com/Rookie502/rookieclip/releases)
+
+从 beta.9 至 beta.11 自动升级时，程序会将已授权的粘贴助手原样迁入用户数据目录。首次迁移需要安装目录可写。
 
 打开后可从菜单栏图标进入快捷面板和设置。默认按 `⌥ Option+V` 唤出面板。面板有焦点时按键会收起面板，焦点在别处时按键会将面板带回前台。快捷键冲突时尝试 `⌥ Option+⇧ Shift+V`。用方向键选择后按 `Enter` 粘回原应用，或按 `⌘+Enter` 只复制。粘贴成功后默认收起面板，可在「常规」关闭「粘贴后收起快捷面板」。安装版第一次使用自动粘贴时，macOS 会请求为 **RookieClip Paste Host** 授予辅助功能权限。选择手动粘贴时可直接按 `⌘+V`。
 
-首次授权后，请在「活动监视器」退出粘贴母程序，再从原安装目录重新打开 `RookieClip Paste Host.app`。随后用快捷面板再试一次自动粘贴。
+单应用安装版授权后会检测权限并在需要时重启内置粘贴助手。等待几秒后，用快捷面板再试一次自动粘贴。
 
 支持固定身份助手的预发行版会在首次使用同步时，把助手安装到 RookieClip 的用户数据目录。保留原来的粘贴母程序。在「同步」出现「授权同步」后，点击它，并在系统钥匙串窗口中为 **RookieClip Identity Host** 选「始终允许」。它会使用原来的设备私钥，现有配对可以继续同步。
 
@@ -65,7 +67,7 @@ Mac 快捷面板使用系统圆角。新配置的外观默认跟随 macOS；在�
 
 macOS 预发行版未使用 Developer ID 签名，也未经 Apple 公证。请从官方 Release 下载并核对 `.dmg` 的 SHA-256。如果首次从「应用程序」打开 RookieClip 时，macOS 提示无法验证开发者，打开「系统设置 → 隐私与安全性」，在「安全性」区域找到 RookieClip，点「仍要打开」，再确认。 [Apple 支持](https://support.apple.com/zh-cn/102445)
 
-命令行仍可用于查询和同步。使用拖拽版时，在终端进入 `/Applications/RookieClip.app/Contents/MacOS`，再运行 `./rookieclip-daemon --history` 或下文的配对和同步命令。历史默认位于 `~/Library/Application Support/RookieClip/history.sqlite3`，TLS 私钥存放在登录钥匙串。Mac 的来源识别会参考剪贴板的来源信息或采集时的前台应用。
+命令行仍可用于查询和同步。使用拖拽版时，首次启动后，在终端进入 `~/Library/Application Support/RookieClip/Desktop/RookieClip.app/Contents/MacOS`，再运行 `./rookieclip-daemon --history` 或下文的配对和同步命令。历史默认位于 `~/Library/Application Support/RookieClip/history.sqlite3`，TLS 私钥存放在登录钥匙串。Mac 的来源识别会参考剪贴板的来源信息或采集时的前台应用。
 
 从 beta.4 起，Mac 版从「应用程序」打开时会进入共享桌面界面，并常驻菜单栏。 [beta.4 发行说明](https://github.com/Rookie502/rookieclip/releases/tag/v0.1.0-beta.4)
 
@@ -107,7 +109,11 @@ python3 scripts/package-macos.py --target "$target" --installer \
 
 用 Sparkle 工具签署生成的 `.app.zip` 和 appcast，然后将二者放在配置的发布地址。每个架构使用自己的 appcast。桌面子程序默认每六小时检查更新。在「关于」可以立即检查，也能选择 1、3、6 或 24 小时，或输入 60–10080 分钟作为自动检查间隔。下载完成后会在窗口关闭、剪贴板空闲时静默切换。Sparkle 替换桌面应用，已经部署的身份助手和粘贴母程序保留原文件。在接入公开发布前，用正式打包产物连续升级两个版本，确认辅助功能、登录项和配对钥匙串。
 
-发布预发行版时，为 CI 启用 `macos_updates` 以生成签名的子程序更新包和两个架构的 appcast。发行包上线后，把两份签名 appcast 更新到 `macos-preview` 分支。后续版本使用同一个 `ROOKIECLIP_MACOS_UPDATE_SEED`，并让构建号递增。
+发布 beta 和正式版时，为 CI 启用 `windows_installer` 和 `macos_updates`，沿用原包 ID、Windows 的 `win-preview` 文件名及同一个 `ROOKIECLIP_MACOS_UPDATE_SEED`。正式版使用无预发行后缀的 Cargo 版本和对应的 Git 标签，例如 `0.1.0` 与 `v0.1.0`。先在草稿附上 Windows 清单及其引用的包、两个架构的签名 appcast 和桌面更新包，再公开 Release。
+
+默认分支上的 `Publish update feeds` 工作流响应 GitHub Release 发布事件。它核对 Windows 文件摘要、Mac 双架构签名和包内更新地址，正式版设为 Latest，再一次性更新 `macos-preview` 分支的两份清单并核对公开地址。若使用 Actions 内置的 `GITHUB_TOKEN` 发布导致事件未触发，或需要重试，可在 Actions 中用同一个标签手动调度该工作流。重复执行会核对已有文件，拒绝回退到较旧的构建号。
+
+Windows 按语义版本比较，macOS 打包脚本按主版本、次版本、补丁号、预发行阶段及序号生成递增构建号。同一版本按 alpha、beta、rc、正式版顺序升级。进入正式版后，两端只检查 GitHub Latest 正式发布。
 
 测试 ad-hoc 签名升级前后的自动粘贴授权时，可以用隔离的测试构建和本机更新源。 [macOS 授权测试步骤](docs/macos-sparkle-test.md)
 

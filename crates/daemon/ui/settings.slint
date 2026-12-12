@@ -1,5 +1,5 @@
-import { AboutSlint, ComboBox, LineEdit, Palette, ScrollView, Switch } from "std-widgets.slint";
-import { ActionButton, Meter, Note, Rule, SectionTitle, StatusBar, Theme } from "design.slint";
+import { AboutSlint, ComboBox, Palette, ScrollView, Switch } from "std-widgets.slint";
+import { FieldInput, ActionButton, Meter, Note, Rule, SectionTitle, StatusBar, Theme } from "design.slint";
 
 export struct SettingRow {
     id: int,
@@ -156,10 +156,10 @@ component PreferenceRow inherits VerticalLayout {
                 selected: root.field.value == "true";
                 activated => { PreferencesUi.edit(root.field.id, root.field.value == "true" ? "false" : "true"); }
             }
-            if root.field.editor == 1 : LineEdit {
+            if root.field.editor == 1 : FieldInput {
                 preferred-width: 112px * Theme.scale;
                 min-width: 76px;
-                accessible-label: root.field.label;
+                label: root.field.label;
                 enabled: PreferencesUi.retention-field != root.field.id;
                 text: root.field.value;
                 edited(text) => { PreferencesUi.edit(root.field.id, text); }
@@ -188,9 +188,9 @@ component UpdateIntervalEditor inherits VerticalLayout {
     HorizontalLayout {
         spacing: 2 * Theme.unit;
         Text { text: root.field.label; color: Theme.ink; font-size: Theme.body; vertical-alignment: center; }
-        LineEdit {
+        FieldInput {
             width: 76px * Theme.scale;
-            accessible-label: root.field.label;
+            label: root.field.label;
             text: root.field.value;
             edited(value) => { PreferencesUi.edit(root.field.id, value); }
             accepted(_) => { PreferencesUi.commit(root.field.id); }

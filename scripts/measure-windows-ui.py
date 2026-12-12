@@ -41,6 +41,9 @@ window_pid = api(user, "GetWindowThreadProcessId", win.DWORD, win.HWND, ctypes.P
 window_class = api(user, "GetClassNameW", ctypes.c_int, win.HWND, win.LPWSTR, ctypes.c_int)
 window_text = api(user, "GetWindowTextW", ctypes.c_int, win.HWND, win.LPWSTR, ctypes.c_int)
 visible = api(user, "IsWindowVisible", win.BOOL, win.HWND)
+window_style = api(user, "GetWindowLongW", win.LONG, win.HWND, ctypes.c_int)
+get_window = api(user, "GetWindow", win.HWND, win.HWND, win.UINT)
+minimized = api(user, "IsIconic", win.BOOL, win.HWND)
 post = api(user, "PostMessageW", win.BOOL, win.HWND, win.UINT, win.WPARAM, win.LPARAM)
 get_rect = api(user, "GetWindowRect", win.BOOL, win.HWND, ctypes.POINTER(win.RECT))
 get_client = api(user, "GetClientRect", win.BOOL, win.HWND, ctypes.POINTER(win.RECT))
@@ -502,6 +505,20 @@ def measure(executable, repetitions, idle_seconds, directory, private_desktop, e
             time.sleep(0.25)
             result["manager_open"] = memory(process)
             if exercise:
+                style = window_style(manager, -20)  # GWL_EXSTYLE
+                if style & 0x80 or (get_window(manager, 4) and not style & 0x40000):
+                    raise AssertionError("manager is a tool window or owned without WS_EX_APPWINDOW")
+                send(manager, 0x0112, 0xF020)  # WM_SYSCOMMAND, SC_MINIMIZE
+                until(lambda: minimized(manager), process)
+                opener = launch("--ui")
+                try:
+                    if opener.wait(timeout=8) != 0:
+                        raise RuntimeError("repeated manager activation failed")
+                finally:
+                    opener.close()
+                until(lambda: visible(manager) and not minimized(manager), process)
+                result["manager_switchable_and_restored"] = True
+                time.sleep(0.25)
                 exercise_setting(manager, database, process, directory)
                 result["quick_click_preference_saved"] = True
                 result["retention_confirmation_verified"] = True

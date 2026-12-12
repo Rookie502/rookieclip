@@ -568,15 +568,40 @@ void rc_desktop_configure_titlebar(void *view) {
         | NSWindowCollectionBehaviorMoveToActiveSpace;
     if (NSApp.activationPolicy != NSApplicationActivationPolicyRegular)
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-    // Activation policy changes and status-menu dismissal are asynchronous.
-    // Only retry for the same visible manager, never for the quick panel.
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (!window.isVisible || window.isMiniaturized || window.isKeyWindow ||
-            NSApp.activationPolicy != NSApplicationActivationPolicyRegular) return;
-        [NSApp unhide:nil];
-        [NSRunningApplication.currentApplication activateWithOptions:NSApplicationActivateAllWindows];
+    // Switching from an accessory to a regular app can finish after the
+    // first makeKeyAndOrderFront. A key window alone does not mean the app
+    // owns the foreground. Don't chase a user who switched elsewhere.
+    static NSUInteger request;
+    static NSTimeInterval lastReopen;
+    NSUInteger current = ++request;
+    pid_t previous = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (current != request || !window.isVisible || window.isMiniaturized ||
+            NSApp.activationPolicy != NSApplicationActivationPolicyRegular ||
+            (NSApp.isActive && window.isKeyWindow)) return;
+        pid_t front = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+        if (front && front != previous && front != getpid()) return;
+        if (NSApp.isHidden) [NSApp unhide:nil];
+        [NSApp activateIgnoringOtherApps:YES];
         [window makeKeyAndOrderFront:nil];
         [window orderFrontRegardless];
+        // A background launch can have no activation grant. Ask Launch
+        // Services to reopen this running bundle once, without starting a copy.
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        NSURL *url = NSBundle.mainBundle.bundleURL;
+        if (NSApp.isActive || now - lastReopen < 2 || ![url.pathExtension isEqualToString:@"app"]) return;
+        lastReopen = now;
+        NSWorkspaceOpenConfiguration *options = [NSWorkspaceOpenConfiguration configuration];
+        options.activates = YES;
+        options.createsNewApplicationInstance = NO;
+        [NSWorkspace.sharedWorkspace openApplicationAtURL:url configuration:options
+            completionHandler:^(NSRunningApplication *app, NSError *error) {
+                if (error || app.processIdentifier != getpid()) return;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (current == request && window.isVisible && !window.isMiniaturized)
+                        [window makeKeyAndOrderFront:nil];
+                });
+            }];
     });
 }
 

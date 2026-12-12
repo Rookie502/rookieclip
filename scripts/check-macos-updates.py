@@ -32,6 +32,17 @@ def driver(source):
     # actions as the menu and settings page, without requiring Accessibility.
     # Keep Cargo dependencies in the runner's cache across trial builds.
     (source.parent / "cargo-target").symlink_to(trial.REPO / "target", target_is_directory=True)
+    trial.replace_once(source / "crates/daemon/src/desktop/macos/desktop.m",
+                       "    return NSApp.isActive && window_for(view).isKeyWindow;", """
+    static NSTimeInterval nextLog;
+    if (NSProcessInfo.processInfo.systemUptime > nextLog) {
+        nextLog = NSProcessInfo.processInfo.systemUptime + 1;
+        NSWindow *w = window_for(view);
+        NSLog(@"Regression focus pid=%d foreground=%d active=%d key=%d visible=%d policy=%ld",
+            getpid(), NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier,
+            NSApp.isActive, w.isKeyWindow, w.isVisible, (long)NSApp.activationPolicy);
+    }
+    return NSApp.isActive && window_for(view).isKeyWindow;""")
     trial.replace_once(source / "crates/daemon/src/desktop.rs", "        ui.tick();", '''
         ui.tick();
         let control = std::path::Path::new(std::env!("HOME"))
@@ -136,9 +147,9 @@ def exercise(config):
             trial.run("/usr/bin/open", "-a", "Finder")
             time.sleep(1)
         command("settings")
-        command("active")
         time.sleep(0.5)
         trial.run("/usr/sbin/screencapture", "-x", str(report / f"settings-{attempt}.png"))
+        command("active")
     command("close")
     print("PASS upgrade, migration, rollback, history and settings activation")
 

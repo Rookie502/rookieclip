@@ -22,7 +22,6 @@ REPO = Path(__file__).resolve().parent.parent
 PACKAGE = "rookieclip-daemon"
 MAC_TARGETS = {
     "aarch64-apple-darwin": "arm64",
-    "x86_64-apple-darwin": "x86_64",
 }
 LICENSE_NAME = re.compile(r"^(LICENSES?|LICENCE|COPYING|NOTICE)(?:[-_.].*)?$", re.I)
 APP_NAME = "RookieClip"

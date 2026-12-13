@@ -2,7 +2,7 @@
 #include <sys/un.h>
 
 // The socket carries only a frontmost application PID and a pasteboard change
-// count. Local macOS arm64 and x86_64 processes both use little-endian integers.
+// count. Local macOS arm64 processes use little-endian integers.
 enum { RCPasteProtocolVersion = 1 };
 typedef struct {
     uint32_t version;

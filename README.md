@@ -39,7 +39,20 @@ rookieclip/
 
 `crates/core` 独立于 GUI。Windows 和 macOS 宿主把业务状态绑定到 `crates/daemon/ui` 的共享 Slint 组件。Win32 和 AppKit 分别处理平台的状态栏、快捷键、焦点、自动粘贴和窗口定位。
 
-## 运行 Windows x64 便携版
+## 安装与升级
+
+从 [GitHub Releases](https://github.com/Rookie502/rookieclip/releases) 选择版本。Windows x64 下载 `RookieClip.Program-win-preview-Setup.exe`，macOS 13 及以上的 Apple 芯片 Mac 下载 `arm64.dmg`。从 1.0.0-rc.1 起，因缺少 Intel Mac 真机验证，停止提供 Intel Mac 安装包、便携包和更新。旧版仍可在历史发行页下载，Intel Mac 请勿安装 arm64 包。
+
+| 当前版本 | 升级方式 |
+|---|---|
+| Windows x64 beta 安装版 | 保留原安装和数据目录，在「关于」检查更新或等待后台检查。旧版遇到目录占用时，先从托盘退出再重新打开 |
+| Apple 芯片 Mac beta.9–beta.13 的自动更新安装版 | 保留原入口与助手，检查更新后关闭主窗口和快捷面板，等待后台切换。beta.9–beta.11 首次迁移需要安装目录可写 |
+| 更早的 Mac 版本或未配置更新源的安装包 | 先退出旧程序，再按下文安装 DMG |
+| 任一平台的便携 ZIP | 退出程序，下载对应平台的新 ZIP 并解压到新目录，使用原系统用户启动 |
+
+RC 是候选版。预发行安装版可以接收 RC 和正式版。进入正式版后只检查 GitHub Latest 正式版。升级完成后在「关于」核对版本。升级前可退出程序并备份[本机数据目录](#本机数据与隐私)，请勿把备份上传至公开问题区。
+
+### Windows x64 便携版
 
 解压 [GitHub Releases](https://github.com/Rookie502/rookieclip/releases) 的便携 ZIP，双击 `RookieClip.exe` 打开快捷面板。也可以从 PowerShell 直接打开历史管理窗口。
 
@@ -47,29 +60,41 @@ rookieclip/
 .\rookieclip-daemon.exe --ui
 ```
 
-双机同步需要两台设备已登录同一 Tailscale 网络，并完成 RookieClip 配对。具体命令见下文。便携预览版手动启动，本机历史和文件缓存使用用户数据目录。
+双机同步需要两台设备已登录同一 Tailscale 网络，并完成 RookieClip 配对。具体命令见下文。便携版手动启动，本机历史和文件缓存使用用户数据目录。
 
-## 安装和运行 macOS 版
+### 安装和运行 macOS 版
 
-打开新版单应用 DMG，将 `RookieClip.app` 拖入「应用程序」或当前用户的 `~/Applications`，再打开它。首次启动会将桌面子程序和粘贴助手部署到用户数据目录。菜单栏和全局快捷键由固定入口持有。Apple 芯片选择 `arm64`，Intel 芯片选择 `x86_64`。 [GitHub Releases](https://github.com/Rookie502/rookieclip/releases)
+**首次打开可能需要手动允许。** RookieClip 由个人维护，目前没有购买 Apple 开发者计划会员资格。Mac 应用使用本地 ad-hoc 签名，没有 Developer ID 签名，也未经 Apple 公证。Sparkle 更新签名用于校验更新来源，不能替代 Apple 公证。
 
-从 beta.9 至 beta.11 自动升级时，程序会将已授权的粘贴助手原样迁入用户数据目录。首次迁移需要安装目录可写。
+1. 请从官方发行页下载 DMG 和同名 `.sha256`，在下载目录运行 `shasum -a 256 -c 文件名.dmg.sha256`，将文件名换成实际名称。
+2. 将 `RookieClip.app` 拖入「应用程序」或当前用户的 `~/Applications`，尝试打开一次。
+3. 若系统提示无法验证开发者，确认下载来源和校验值后，打开「系统设置 → 隐私与安全性」，在「安全性」区域找到 RookieClip，点击「仍要打开」并确认。无需关闭系统安全检查。若提示文件已损坏或含恶意软件，请停止安装。[Apple 操作说明](https://support.apple.com/zh-cn/102445)
+
+首次启动会将桌面子程序和粘贴助手部署到用户数据目录。菜单栏和全局快捷键由固定入口持有。
+
+从 beta.9、beta.10 或 beta.11 升级时，程序会将已授权的粘贴助手原样迁入用户数据目录。
 
 打开后可从菜单栏图标进入快捷面板和设置。默认按 `⌥ Option+V` 唤出面板。面板有焦点时按键会收起面板，焦点在别处时按键会将面板带回前台。快捷键冲突时尝试 `⌥ Option+⇧ Shift+V`。用方向键选择后按 `Enter` 粘回原应用，或按 `⌘+Enter` 只复制。粘贴成功后默认收起面板，可在「常规」关闭「粘贴后收起快捷面板」。安装版第一次使用自动粘贴时，macOS 会请求为 **RookieClip Paste Host** 授予辅助功能权限。选择手动粘贴时可直接按 `⌘+V`。
 
 单应用安装版授权后会检测权限并在需要时重启内置粘贴助手。等待几秒后，用快捷面板再试一次自动粘贴。
 
-支持固定身份助手的预发行版会在首次使用同步时，把助手安装到 RookieClip 的用户数据目录。保留原来的粘贴母程序。在「同步」出现「授权同步」后，点击它，并在系统钥匙串窗口中为 **RookieClip Identity Host** 选「始终允许」。它会使用原来的设备私钥，现有配对可以继续同步。
+安装版会在首次使用同步时，把助手安装到 RookieClip 的用户数据目录。保留原来的粘贴母程序。在「同步」出现「授权同步」后，点击它，并在系统钥匙串窗口中为 **RookieClip Identity Host** 选「始终允许」。它会使用原来的设备私钥，现有配对可以继续同步。
 
 Mac 快捷面板使用系统圆角。新配置的外观默认跟随 macOS；在「常规 → 主题」可选「跟随系统」「浅色」或「深色」。
 
 历史主窗口与 Windows 版使用相同的历史、同步和设置界面。登录启动使用 macOS 的登录项，需 macOS 13 或更新版本。使用便携 ZIP 时，在解压目录运行 `./rookieclip-daemon --ui` 打开主窗口，或使用 `--popup` 打开快捷面板和 `--panel` 从菜单栏启动。
 
-macOS 预发行版未使用 Developer ID 签名，也未经 Apple 公证。请从官方 Release 下载并核对 `.dmg` 的 SHA-256。如果首次从「应用程序」打开 RookieClip 时，macOS 提示无法验证开发者，打开「系统设置 → 隐私与安全性」，在「安全性」区域找到 RookieClip，点「仍要打开」，再确认。 [Apple 支持](https://support.apple.com/zh-cn/102445)
-
 命令行仍可用于查询和同步。使用拖拽版时，首次启动后，在终端进入 `~/Library/Application Support/RookieClip/Desktop/RookieClip.app/Contents/MacOS`，再运行 `./rookieclip-daemon --history` 或下文的配对和同步命令。历史默认位于 `~/Library/Application Support/RookieClip/history.sqlite3`，TLS 私钥存放在登录钥匙串。Mac 的来源识别会参考剪贴板的来源信息或采集时的前台应用。
 
-从 beta.4 起，Mac 版从「应用程序」打开时会进入共享桌面界面，并常驻菜单栏。 [beta.4 发行说明](https://github.com/Rookie502/rookieclip/releases/tag/v0.1.0-beta.4)
+## 本机数据与隐私
+
+**新建历史库默认开启「忽略密码管理器」和「敏感文本仅限本机」。** 从旧版升级会保留原设置，包括从未保存过设置的用户。可在每台设备的「隐私」中单独调整。
+
+- **存在哪里**　Windows 默认使用 `%LOCALAPPDATA%\RookieClip`，Mac 使用 `~/Library/Application Support/RookieClip`。`history.sqlite3` 保存文本、HTML、文件路径、来源、设置和配对信息，旁边可能有 WAL 日志。图片以 PNG 保存在 `history.sqlite3.images`，收到的文件在 `history.sqlite3.files`。本机复制的文件只记录路径。RookieClip 没有为历史和缓存额外加密，能读取这些文件的人可能看到内容。
+- **保留多久**　历史默认保留 30 天，最多 200 条、512 MiB，达到任一限制会清理未置顶记录。置顶记录不参与自动删除。接收文件缓存单独管理，最多 4 GiB 或 128 批。
+- **清空哪些内容**　「储存 → 清空历史」删除本机所有历史，包括置顶和收藏，并清理不再使用的图片。它不会清空系统剪贴板、其他设备的历史、原文件、接收文件缓存、设置或配对。若还要清理接收缓存，请先把需要保留的文件复制到别处，退出程序后清理 `history.sqlite3.files`。清理后相应文件将无法再从缓存粘贴。「压缩数据库」可以回收空间，无法保证彻底擦除磁盘或备份中的数据。
+- **哪些内容可能漏掉**　应用排除依赖可识别的来源名称。浏览器扩展、改名的应用或来源未知的复制可能漏过。敏感文本规则只匹配部分密钥、带标签的密码和卡号，可能误判，也可能漏掉裸密码、验证码或自定义格式。不会检查图片中文字或文件内容。
+- **仅限本机仍会留下历史**　命中的文本不会发往其他设备，但仍可能在本机保存。「在历史中遮掩敏感文本」只改变显示。复制敏感内容前可先开启隐身模式，结束前先用普通内容替换系统剪贴板。
 
 ## 构建
 
@@ -81,7 +106,7 @@ cargo test --workspace --locked
 cargo run -p rookieclip-daemon --locked -- --popup
 ```
 
-GitHub CI 运行格式检查、Windows Clippy 和测试，以及 Linux 核心库测试。Windows x64、macOS arm64 和 macOS x86_64 各生成便携 ZIP 和 SHA-256 校验文件。两个 macOS 构建还会生成 `.dmg` 并执行挂载和安装测试。
+GitHub CI 运行格式检查、Windows Clippy 和测试，以及 Linux 核心库测试。Windows x64 和 macOS arm64 各生成便携 ZIP 和 SHA-256 校验文件。Mac 构建还会生成 `.dmg` 并执行挂载和安装测试。
 
 ```powershell
 cargo build --workspace --release --locked --target x86_64-pc-windows-msvc
@@ -90,7 +115,7 @@ cargo build --workspace --release --locked --target x86_64-pc-windows-msvc
 
 Windows 安装包和增量更新的构建步骤见 [Windows 安装和更新](docs/windows-updates.md)。
 
-在 macOS 安装 Xcode Command Line Tools、Rust 和 Python 3.11 或更新版本后，可以本地构建当前架构的便携包和安装包。
+在 Apple 芯片 Mac 上安装 Xcode Command Line Tools、Rust 和 Python 3.11 或更新版本后，可以本地构建当前架构的便携包和安装包。
 
 ```sh
 target="$(rustc -vV | sed -n 's/^host: //p')"
@@ -107,35 +132,15 @@ python3 scripts/package-macos.py --target "$target" --installer \
   --update-public-key "$ROOKIECLIP_SPARKLE_PUBLIC_KEY" --build-number 9
 ```
 
-用 Sparkle 工具签署生成的 `.app.zip` 和 appcast，然后将二者放在配置的发布地址。每个架构使用自己的 appcast。桌面子程序默认每六小时检查更新。在「关于」可以立即检查，也能选择 1、3、6 或 24 小时，或输入 60–10080 分钟作为自动检查间隔。下载完成后会在窗口关闭、剪贴板空闲时静默切换。Sparkle 替换桌面应用，已经部署的身份助手和粘贴母程序保留原文件。在接入公开发布前，用正式打包产物连续升级两个版本，确认辅助功能、登录项和配对钥匙串。
+用 Sparkle 工具签署生成的 `.app.zip` 和 appcast，然后将二者放在配置的发布地址。使用 `appcast-arm64.xml`。桌面子程序默认每六小时检查更新。在「关于」可以立即检查，也能选择 1、3、6 或 24 小时，或输入 60–10080 分钟作为自动检查间隔。下载完成后会在窗口关闭、剪贴板空闲时静默切换。Sparkle 替换桌面应用，已经部署的身份助手和粘贴母程序保留原文件。在接入公开发布前，用正式打包产物连续升级两个版本，确认辅助功能、登录项和配对钥匙串。
 
-### 一键预发布
+### 发布 RC 与正式版
 
-在 [One-click pre-release](https://github.com/Rookie502/rookieclip/actions/workflows/prerelease.yml) 选择 `main` 并点击 Run workflow。默认只演练。明确勾选 `publish` 才会写入主分支、标签、GitHub 预发布和更新源。推送到 `codex/prerelease-pipeline` 只触发演练。
+在 [Release candidate or stable](https://github.com/Rookie502/rookieclip/actions/workflows/prerelease.yml) 选择 `main`。默认只演练。发布 RC 时留空 `stable_version`。已发布对应 RC 并准备好正式版发行说明后，填写 `1.0.0` 演练正式版。核对产物和真机结果后再用相同输入勾选 `publish`。
 
-```sh
-# 只演练
-gh workflow run prerelease.yml --ref main -f publish=false
+[发布手册](docs/releasing.md) 包含版本选择、升级验收、正式版切换与失败恢复步骤。另见 [Windows 安装和更新](docs/windows-updates.md) 与 [Mac 真机升级验收](docs/macos-sparkle-test.md)。
 
-# 确认要发布时使用
-gh workflow run prerelease.yml --ref main -f publish=true
-```
-
-工作流从 Cargo 和已发布版本推算下一版，校验 Windows 全量基线。当前版本已发布时递增预发布序号，正式版后默认进入下个补丁版的 beta.1。若仓库已准备更高的预发布版本，则使用该版本。可提前写好 `docs/releases/v<版本>.md`，否则自动生成对比链接。
-
-各平台从同一个源码提交生成相同的候选提交，构建前核对 SHA。演练不推送候选提交。Windows、Mac 双架构、Linux 核心测试和 Mac 升级回归必须通过，之后才会保存带 `manifest.json` 的候选产物。14 天内再次运行时，仅复用同一仓库、同一工作流、同一提交且计划匹配的成功产物。工作流会重新校验版本、签名、公钥、基线和文件摘要。缺少有效产物时重新构建。
-
-发布时主分支必须仍是原提交。工作流一次性推送版本提交和标签，草稿文件与清单完全一致才公开，再调用更新源工作流。若上传中断且标签已存在，工作流会阻止覆盖。先核对已推送的标签、草稿及原任务清单，勿直接改标签。若只需重试已公开版本的频道同步，可运行下述更新源工作流。
-
-### 正式版与手动打包
-
-手动构建时，为 CI 启用 `windows_installer` 和 `macos_updates`，沿用原包 ID、Windows 的 `win-preview` 文件名及同一个 `ROOKIECLIP_MACOS_UPDATE_SEED`。正式版使用无预发行后缀的 Cargo 版本和对应的 Git 标签，例如 `0.1.0` 与 `v0.1.0`。先在草稿附上 Windows 清单及其引用的包、两个架构的签名 appcast 和桌面更新包，再公开 Release。
-
-默认分支上的 `Publish update feeds` 工作流响应 GitHub Release 发布事件。它核对 Windows 文件摘要、Mac 双架构签名和包内更新地址，正式版设为 Latest，再一次性更新 `macos-preview` 分支的两份清单并核对公开地址。若使用 Actions 内置的 `GITHUB_TOKEN` 发布导致事件未触发，或需要重试，可在 Actions 中用同一个标签手动调度该工作流。重复执行会核对已有文件，拒绝回退到较旧的构建号。
-
-Windows 按语义版本比较，macOS 打包脚本按主版本、次版本、补丁号、预发行阶段及序号生成递增构建号。同一版本按 alpha、beta、rc、正式版顺序升级。进入正式版后，两端只检查 GitHub Latest 正式发布。
-
-测试 ad-hoc 签名升级前后的自动粘贴授权时，可以用隔离的测试构建和本机更新源。 [macOS 授权测试步骤](docs/macos-sparkle-test.md)
+### 本地调试
 
 脚本从 Cargo 读取版本和构建目录，默认把包放在该目录的 `dist` 下。可用 `--executable`、`--output-directory` 和 `--bundle-id` 指定程序、输出目录和应用标识。
 
@@ -153,7 +158,7 @@ cargo run -p rookieclip-daemon -- --search '关键字'
 
 在运行采集的终端输入 `pause` 或 `resume` 可以暂停或恢复采集。恢复后从下一次复制开始记录。用 `--entries` 查询历史 ID，再在采集终端输入 `writeback <id>` 将该条写回系统剪贴板。写回会带上本地来源标记，监听器识别后跳过入库。
 
-去重时统一纯文本的换行并忽略末尾空白，HTML 片段也参与内容比较。同一内容再次复制会更新原条目的时间。搜索按纯文本子串匹配，支持单字、双字和更长的中文关键词。历史在启动时、采集后和空闲时自动清理。默认保留 30 天，最多 200 条、512 MiB 剪贴板内容，固定条目始终保留。
+去重时统一纯文本的换行并忽略末尾空白，HTML 片段也参与内容比较。同一内容再次复制会更新原条目的时间。搜索按纯文本子串匹配，支持单字、双字和更长的中文关键词。历史在启动时、采集后和空闲时自动清理。默认保留 30 天，最多 200 条、512 MiB 剪贴板内容，置顶条目在自动清理时保留。
 
 ## Windows 历史窗口与快捷面板
 

@@ -81,7 +81,10 @@ pub struct Preferences {
     pub sync_files: bool,
     pub file_sync_mib: u32,
     pub hide_sensitive: bool,
+    // Missing fields in an existing profile retain the pre-1.0 defaults.
+    #[serde(default)]
     pub keep_sensitive_local: bool,
+    #[serde(default)]
     pub ignore_password_managers: bool,
     pub ignored_apps: Vec<String>,
     pub ignore_duplicates: bool,
@@ -122,8 +125,8 @@ impl Default for Preferences {
             sync_files: true,
             file_sync_mib: MAX_FILE_MIB,
             hide_sensitive: false,
-            keep_sensitive_local: false,
-            ignore_password_managers: false,
+            keep_sensitive_local: true,
+            ignore_password_managers: true,
             ignored_apps: Vec::new(),
             ignore_duplicates: false,
             min_text_chars: 0,

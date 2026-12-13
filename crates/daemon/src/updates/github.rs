@@ -296,6 +296,12 @@ mod tests {
             select("0.1.0-beta.9", &["0.1.0-beta.10", "0.1.0-beta.9"]),
             "0.1.0-beta.10"
         );
+        for serial in 2..=13 {
+            let beta = format!("0.1.0-beta.{serial}");
+            assert_eq!(select(&beta, &[&beta, "1.0.0-rc.1"]), "1.0.0-rc.1");
+        }
+        assert_eq!(select("1.0.0-rc.1", &["1.0.0-rc.2", "1.0.0"]), "1.0.0");
+        assert_eq!(select("1.0.0", &["1.0.1-rc.1", "1.0.0"]), "1.0.0");
         assert_eq!(select("0.1.0", &["0.2.0-beta.1", "0.1.1"]), "0.1.1");
     }
 

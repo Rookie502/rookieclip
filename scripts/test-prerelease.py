@@ -10,6 +10,7 @@ import prerelease as release
 class Tests(unittest.TestCase):
     def test_increment(self):
         for current, previous, expected in [
+            ("1.0.0-rc.1", "0.1.0-beta.13", "1.0.0-rc.1"),
             ("2.1.0-beta.9", "2.1.0-beta.9", "2.1.0-beta.10"),
             ("2.1.0-rc.2", "2.1.0-beta.9", "2.1.0-rc.2"),
             ("2.1.0", "2.1.0", "2.1.1-beta.1"),
@@ -19,6 +20,17 @@ class Tests(unittest.TestCase):
                                   ("2.1.0-beta.9999", "2.1.0-beta.9999")]:
             with self.assertRaises(ValueError):
                 release.next_version(current, previous)
+
+    def test_stable_requires_explicit_matching_published_rc(self):
+        rc = "1.0.0-rc.1"
+        self.assertEqual(release.next_version(rc, rc, "1.0.0"), "1.0.0")
+        self.assertEqual(release.next_version(rc, rc), "1.0.0-rc.2")
+        for current, previous, target in [
+            (rc, "0.1.0-beta.13", "1.0.0"), (rc, rc, "1.0.1"), (rc, rc, "v1.0.0"),
+            (rc, rc, "1.0.0-rc.2"), ("1.0.0-beta.1", "1.0.0-beta.1", "1.0.0"),
+        ]:
+            with self.assertRaises(ValueError):
+                release.next_version(current, previous, target)
 
     def test_reproducible_candidate(self):
         source = release.run("git", "rev-parse", "HEAD")
@@ -63,11 +75,17 @@ class Tests(unittest.TestCase):
             self.assertFalse(release.reuse(data))
 
     def test_simulated_promotion_never_publishes_a_bad_draft(self):
-        data = dict(tag="v1.2.3-beta.7", previous="1.2.3-beta.6", source="a"*40, commit="b"*40)
+        for preview in (True, False):
+            with self.subTest(preview=preview):
+                self.simulate_promotion(preview)
+
+    def simulate_promotion(self, preview):
+        data = dict(tag="v1.2.3-beta.7" if preview else "v1.2.3",
+                    previous="1.2.3-beta.6" if preview else "1.2.3-rc.1", source="a"*40, commit="b"*40)
         record = dict(assets={"asset": dict(sha256="a"*64, size=123)})
-        for changed in (None, "digest", "tag", "draft", "source"):
+        for changed in (None, "digest", "tag", "draft", "source", "mode"):
             asset = dict(name="asset", size=123, state="uploaded", digest="sha256:"+"a"*64)
-            draft = dict(tag_name=data["tag"], id=1, draft=True, prerelease=True,
+            draft = dict(tag_name=data["tag"], id=1, draft=True, prerelease=preview != (changed == "mode"),
                          target_commitish=data["commit"], assets=[asset])
             if changed == "digest":
                 asset["digest"] = "sha256:"+"0"*64
@@ -85,7 +103,8 @@ class Tests(unittest.TestCase):
                 dict(draft, draft=False, published_at="now", html_url="mock://verified"),
             ]
             with patch.dict(os.environ, GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="workflow_dispatch",
-                            PUBLISH="true"), patch.object(release, "api", side_effect=responses), \
+                            PUBLISH="true", STABLE_VERSION="" if preview else "1.2.3"), \
+                    patch.object(release, "api", side_effect=responses), \
                     patch.object(release, "checkout"), patch.object(release, "run") as command, \
                     patch.object(release, "ASSETS") as assets:
                 assets.iterdir.return_value = [Path("asset")]
@@ -94,7 +113,8 @@ class Tests(unittest.TestCase):
                         release.publish(data, record)
                 else:
                     release.publish(data, record)
-                publish = call("gh", "release", "edit", data["tag"], "--draft=false", "--prerelease", "--latest=false")
+                publish = call("gh", "release", "edit", data["tag"], "--draft=false",
+                               "--prerelease" if preview else "--prerelease=false", "--latest=false")
                 self.assertEqual(publish in command.call_args_list, changed is None)
 
     def test_publication_requires_explicit_main_dispatch(self):

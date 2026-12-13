@@ -1,14 +1,21 @@
-name: One-click pre-release
+name: Release candidate or stable
 
 on:
   push:
     branches: [codex/prerelease-pipeline]
   workflow_dispatch:
     inputs:
+      stable_version:
+        description: "Leave blank for preview. To graduate a published RC, enter its stable version (e.g. 1.0.0)"
+        type: string
+        default: ''
       publish:
         description: Publish to GitHub and update client feeds (off = rehearsal only)
         type: boolean
         default: false
+
+env:
+  STABLE_VERSION: ${{ inputs.stable_version }}
 
 permissions:
   contents: read

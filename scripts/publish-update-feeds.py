@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify a published release before advancing both legacy Sparkle feeds."""
+"""Verify a published release before advancing the Apple silicon Sparkle feed."""
 
 import argparse
 import base64
@@ -16,7 +16,7 @@ import zipfile
 NS = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 # Trust the key installed by beta.9, never a key supplied by the candidate.
 PUBLIC_KEY = "6SEFyB+f8k4zyERLG9isysN6biTa8TEjCkdipNwDXIQ="
-ARCHES = ("arm64", "x86_64")
+ARCHES = ("arm64",)
 
 
 def require(condition, message):
@@ -98,21 +98,14 @@ def main():
     stable = "-" not in tag
     require(stable != release["prerelease"], "Release type disagrees with version")
     validate_windows(args.assets, tag)
-    feeds = {}
-    builds = set()
-    for arch in ARCHES:
-        build, data = validate_mac(args.assets, args.repository, tag, arch, stable)
-        builds.add(build)
-        path = args.feeds / f"appcast-{arch}.xml"
-        if path.exists():
-            old = path.read_bytes()
-            old_build = int(parse_feed(old).findtext(f"{{{NS}}}version"))
-            require(build > old_build or old == data, f"Refusing a stale or conflicting {arch} appcast")
-        feeds[path] = data
-    require(len(builds) == 1, "Architectures disagree on build")
-    for path, data in feeds.items():
-        path.write_bytes(data)
-    print(f"Verified {tag} Windows packages and signed macOS feeds for both architectures")
+    build, data = validate_mac(args.assets, args.repository, tag, "arm64", stable)
+    path = args.feeds / "appcast-arm64.xml"
+    if path.exists():
+        old = path.read_bytes()
+        old_build = int(parse_feed(old).findtext(f"{{{NS}}}version"))
+        require(build > old_build or old == data, "Refusing a stale or conflicting arm64 appcast")
+    path.write_bytes(data)
+    print(f"Verified {tag} Windows packages and signed macOS arm64 feed")
 
 
 if __name__ == "__main__":

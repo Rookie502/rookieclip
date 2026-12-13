@@ -101,14 +101,14 @@ def select_version(source, previous, current):
 
 def trial_version(number):
     if len(BUILDS) == 4:
-        return ("0.1.0-beta.9", "0.1.0-beta.10", "0.1.0-beta.11", "0.1.0", "0.1.1")[number - 1]
+        return ("0.1.0-beta.9", "0.1.0-beta.13", "1.0.0-rc.1", "1.0.0", "1.0.1")[number - 1]
     return f"0.1.{number}"
 
 
 def trial_build(number):
     if len(BUILDS) == 4:
-        if number < 4:
-            return str(number + 8)  # Existing preview apps used their beta serial.
+        if number == 1:
+            return "9"  # Existing preview apps used their beta serial.
         release_spec = importlib.util.spec_from_file_location(
             "release", REPO / "scripts/package-macos-release.py")
         release = importlib.util.module_from_spec(release_spec)
@@ -623,7 +623,7 @@ def run_trial(output, test_identity):
                     staged = feed / ".failure.tmp"
                     shutil.copy2(output / "offer-failure.xml", staged)
                     staged.replace(feed / "appcast.xml")
-                    input("在测试版「关于」点「检查更新」，关窗后按回车。约一分钟后应恢复 0.1.0。")
+                    input("在测试版「关于」点「检查更新」，关窗后按回车。约一分钟后应恢复 1.0.0。")
                     deadline = time.monotonic() + 150
                     while time.monotonic() < deadline:
                         if (rejected.exists() and rejected.read_text() == trial_build(5)
@@ -639,8 +639,8 @@ def run_trial(output, test_identity):
                     print("正在检查恢复后的进程是否持续运行 20 秒。")
                     verify_recovery(output, runtime, app, launcher, launcher_identity)
                     check_trial_identity(output, app, identity, identity_digest)
-                    result = input("已恢复 0.1.0。请复测快捷键、自动粘贴和双向同步后记录结果：").strip()
-                    add_result(output, "0.1.1 故障版自动回退至 0.1.0", result)
+                    result = input("已恢复 1.0.0。请复测快捷键、自动粘贴和双向同步后记录结果：").strip()
+                    add_result(output, "1.0.1 故障版自动回退至 1.0.0", result)
             print(f"结果已写入 {output / RESULTS}")
         finally:
             server.shutdown()

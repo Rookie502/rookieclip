@@ -148,7 +148,7 @@ pub fn read_status() -> Result<Status> {
 }
 
 fn cli_candidates() -> Vec<PathBuf> {
-    let mut candidates = Vec::new();
+    let mut candidates = Vec::with_capacity(5);
     #[cfg(windows)]
     if let Some(program_files) = std::env::var_os("ProgramW6432")
         .or_else(|| std::env::var_os("ProgramFiles"))

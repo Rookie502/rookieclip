@@ -859,6 +859,11 @@ fn migrate(connection: &mut Connection) -> Result<()> {
         migration.execute_batch(ADD_FILE_HISTORY)?;
     }
     migration.execute_batch(ADD_PREFERENCES_AND_DEVICES)?;
+    if version == 0 {
+        // A beta database can have no preferences row if settings were never edited.
+        let json = serde_json::to_string(&Preferences::default()).map_err(io::Error::other)?;
+        migration.execute("INSERT INTO preferences VALUES (1, ?1)", [json])?;
+    }
     migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     migration.commit()?;
     Ok(())
@@ -944,8 +949,15 @@ fn read_entry(row: &Row<'_>, preview: bool) -> rusqlite::Result<HistoryEntry> {
 }
 
 fn read_preferences(connection: &Connection) -> Result<Preferences> {
-    if schema_version(connection)? < 8 {
-        return Ok(Preferences::default());
+    let legacy = || Preferences {
+        keep_sensitive_local: false,
+        ignore_password_managers: false,
+        ..Preferences::default()
+    };
+    match schema_version(connection)? {
+        0 => return Ok(Preferences::default()),
+        1..=7 => return Ok(legacy()),
+        _ => {}
     }
     let json: Option<String> = connection
         .query_row("SELECT json FROM preferences WHERE id = 1", [], |row| {
@@ -956,7 +968,7 @@ fn read_preferences(connection: &Connection) -> Result<Preferences> {
         Some(value) => serde_json::from_str::<Preferences>(&value)
             .map_err(io::Error::other)?
             .validated(),
-        None => Ok(Preferences::default()),
+        None => Ok(legacy()),
     }
 }
 
@@ -1096,6 +1108,37 @@ mod tests {
         let result = test(&root.join("history.sqlite3"));
         let _ = fs::remove_dir_all(root);
         result
+    }
+
+    #[test]
+    fn privacy_defaults_only_apply_to_new_databases() -> Result<()> {
+        with_history_path(|path| {
+            let fresh = History::preferences(path)?;
+            assert!(fresh.keep_sensitive_local && fresh.ignore_password_managers);
+            drop(History::open(path)?);
+            let history = History::open(path)?;
+            assert_eq!(History::preferences(path)?, fresh);
+
+            history.0.execute("DELETE FROM preferences", [])?;
+            drop(history);
+            let history = History::open(path)?;
+            let old = History::preferences(path)?;
+            assert!(!old.keep_sensitive_local && !old.ignore_password_managers);
+            history
+                .0
+                .execute("INSERT INTO preferences VALUES (1, '{}')", [])?;
+            assert_eq!(History::preferences(path)?, old);
+            for (local, ignore) in [(true, false), (false, true), (false, false), (true, true)] {
+                let saved = Preferences {
+                    keep_sensitive_local: local,
+                    ignore_password_managers: ignore,
+                    ..old.clone()
+                };
+                history.save_preferences(&saved)?;
+                assert_eq!(History::preferences(path)?, saved);
+            }
+            Ok(())
+        })
     }
 
     #[test]

@@ -19,7 +19,7 @@ SPARKLE_VERSION = "2.10.1"
 SPARKLE_SHA256 = "1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27"
 NS = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 SEED_NAME = "ROOKIECLIP_MACOS_UPDATE_SEED"
-TARGETS = {"aarch64-apple-darwin": "arm64", "x86_64-apple-darwin": "x86_64"}
+TARGETS = {"aarch64-apple-darwin": "arm64"}
 
 
 def run(*command, input_text=None, env=None):

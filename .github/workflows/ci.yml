@@ -255,21 +255,11 @@ jobs:
         run: python3 -B scripts/test-update-versions.py
 
   build-macos:
-    name: build and package (macOS ${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
+    name: build and package (macOS arm64)
+    runs-on: macos-26
     needs: [rustfmt]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            runner: macos-26
-            target: aarch64-apple-darwin
-          - arch: x86_64
-            runner: macos-15-intel
-            target: x86_64-apple-darwin
     env:
-      ROOKIECLIP_TARGET: ${{ matrix.target }}
+      ROOKIECLIP_TARGET: aarch64-apple-darwin
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -291,12 +281,12 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ env.ROOKIECLIP_TARGET }}
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          key: ${{ env.ROOKIECLIP_TARGET }}
 
       - name: Test
         run: cargo test --workspace --locked --target "$ROOKIECLIP_TARGET"
@@ -455,7 +445,7 @@ jobs:
       - name: Upload portable ZIP
         uses: actions/upload-artifact@v7
         with:
-          name: rookieclip-macos-${{ matrix.arch }}-portable
+          name: rookieclip-macos-arm64-portable
           path: |
             ${{ steps.package.outputs.archive }}
             ${{ steps.package.outputs.archive }}.sha256
@@ -464,7 +454,7 @@ jobs:
       - name: Upload installer
         uses: actions/upload-artifact@v7
         with:
-          name: rookieclip-macos-${{ matrix.arch }}-installer
+          name: rookieclip-macos-arm64-installer
           path: |
             ${{ steps.package.outputs.installer }}
             ${{ steps.package.outputs.installer }}.sha256
@@ -474,16 +464,16 @@ jobs:
         if: inputs.macos_updates
         uses: actions/upload-artifact@v7
         with:
-          name: rookieclip-macos-${{ matrix.arch }}-update
+          name: rookieclip-macos-arm64-update
           path: |
-            target/dist/rookieclip-*-macos-${{ matrix.arch }}.app.zip
-            target/dist/rookieclip-*-macos-${{ matrix.arch }}.app.zip.sha256
-            target/dist/appcast-${{ matrix.arch }}.xml
+            target/dist/rookieclip-*-macos-arm64.app.zip
+            target/dist/rookieclip-*-macos-arm64.app.zip.sha256
+            target/dist/appcast-arm64.xml
           if-no-files-found: error
 
       - name: Upload Mac desktop preview
         uses: actions/upload-artifact@v7
         with:
-          name: rookieclip-macos-${{ matrix.arch }}-desktop-preview
+          name: rookieclip-macos-arm64-desktop-preview
           path: target/ui-previews/rookieclip-macos*.png
           if-no-files-found: ignore

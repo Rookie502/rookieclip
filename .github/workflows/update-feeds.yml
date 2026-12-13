@@ -39,7 +39,7 @@ jobs:
         with:
           ref: macos-preview
           path: feeds
-      - name: Validate the Windows packages and both signed Sparkle updates
+      - name: Validate the Windows packages and the signed Apple silicon update
         run: |
           set -euo pipefail
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]
@@ -55,7 +55,7 @@ jobs:
             gh release edit "$TAG" --latest
             test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$TAG"
           fi
-          git add -- appcast-arm64.xml appcast-x86_64.xml
+          git add -- appcast-arm64.xml
           if ! git diff --cached --quiet; then
             git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
               commit -m "Publish signed RookieClip $TAG update feeds"
@@ -72,10 +72,8 @@ jobs:
             return 1
           }
           check_file "https://github.com/$GH_REPO/releases/download/$TAG/releases.win-preview.json" assets/releases.win-preview.json
-          for arch in arm64 x86_64; do
-            name="appcast-$arch.xml"
-            check_file "https://raw.githubusercontent.com/$GH_REPO/macos-preview/$name" "assets/$name"
-            if [[ "$TAG" != *-* ]]; then
-              check_file "https://github.com/$GH_REPO/releases/latest/download/$name" "assets/$name"
-            fi
-          done
+          name="appcast-arm64.xml"
+          check_file "https://raw.githubusercontent.com/$GH_REPO/macos-preview/$name" "assets/$name"
+          if [[ "$TAG" != *-* ]]; then
+            check_file "https://github.com/$GH_REPO/releases/latest/download/$name" "assets/$name"
+          fi

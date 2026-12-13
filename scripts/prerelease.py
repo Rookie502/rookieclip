@@ -1,4 +1,4 @@
-"""Plan, assemble and verify a RookieClip pre-release. Only publish writes to GitHub."""
+"""Plan, assemble and verify a RookieClip release. Only publish writes to GitHub."""
 import hashlib
 import importlib.util
 import json
@@ -51,7 +51,14 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def next_version(current, previous):
+def next_version(current, previous, stable_version=""):
+    if stable_version:
+        mac.sparkle_version(stable_version)
+        require("-" not in stable_version and current == previous
+                and current.startswith(stable_version + "-rc."),
+                "Stable release requires a Cargo version matching the latest published RC")
+        mac.sparkle_version(current)
+        return stable_version
     # An explicitly prepared higher pre-release takes precedence.
     require(int(mac.sparkle_version(current)) >= int(mac.sparkle_version(previous)),
             "Cargo is behind the published channel")
@@ -96,7 +103,8 @@ def candidate(source, version, previous):
     tag = "v" + version
     manifest = Path("Cargo.toml")
     current = tomllib.loads(manifest.read_text())["workspace"]["package"]["version"]
-    require(next_version(current, previous) == version, "Version plan changed")
+    stable = "-" not in version
+    require(next_version(current, previous, version if stable else "") == version, "Version plan changed")
     changes = {}
     if current != version:
         for file, count in (("Cargo.toml", 1), ("Cargo.lock", 2)):
@@ -108,10 +116,13 @@ def candidate(source, version, previous):
             require(n == count, f"Unexpected package layout in {file}")
             changes[file] = updated
     notes = f"docs/releases/{tag}.md"
+    if stable:
+        require(Path(notes).is_file() and Path(notes).read_text(encoding="utf-8").strip(),
+                "Prepare stable release notes before rehearsal")
     if not Path(notes).is_file():
         changes[notes] = (f"# RookieClip {tag}\n\n"
                           f"[查看自 v{previous} 以来的改动](https://github.com/{REPO}/compare/v{previous}...{tag})\n\n"
-                          "已安装用户可通过应用内更新升级。首次安装请选择 Windows Setup.exe 或对应架构的 Mac DMG。\n")
+                          "已安装用户可通过应用内更新升级。首次安装请选择 Windows Setup.exe 或 Apple 芯片 Mac 的 arm64.dmg。\n")
     if not changes:
         return source
     with tempfile.TemporaryDirectory() as directory:
@@ -140,7 +151,7 @@ def plan():
     releases = [r for page in pages for r in page]
     previous, sha = baseline(releases)
     current = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
-    version = next_version(current, previous)
+    version = next_version(current, previous, os.getenv("STABLE_VERSION", ""))
     tag = "v" + version
     require(not any(r["tag_name"] == tag for r in releases), "Release or draft already exists")
     require(not run("git", "ls-remote", "origin", f"refs/tags/{tag}"), "Tag already exists")
@@ -241,7 +252,7 @@ def validate(root, data):
             matches = [n for n in full.namelist() if n.endswith("/" + exe)]
             require(len(matches) == 1 and full.read(matches[0]) == portable.read(exe), "Windows binary mismatch")
     for arch in feeds.ARCHES:
-        build, _ = feeds.validate_mac(root, data["repository"], tag, arch, False)
+        build, _ = feeds.validate_mac(root, data["repository"], tag, arch, "-" not in tag)
         require(str(build) == data["build"], "Unexpected Sparkle build")
         old_feed = feeds.parse_feed((Path("feeds") / f"appcast-{arch}.xml").read_bytes())
         require(int(old_feed.findtext(f"{{{feeds.NS}}}version")) < build, "Non-increasing Sparkle build")
@@ -276,26 +287,29 @@ def publish(data, record):
     require(os.environ["GITHUB_REF"] == "refs/heads/main" and os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
             and os.environ.get("PUBLISH") == "true", "Publication not authorized")
     tag, commit = data["tag"], data["commit"]
+    preview = "-" in tag
+    require(os.getenv("STABLE_VERSION", "") == ("" if preview else tag[1:]), "Release mode changed")
+    flags = ["--prerelease"] if preview else ["--prerelease=false"]
     require(api("git/ref/heads/main")["object"]["sha"] == data["source"], "main changed")
     checkout(data["previous"], tag[1:], commit)
     run("git", "push", "--atomic", "origin", f"{commit}:refs/heads/main", f"{commit}:refs/tags/{tag}")
     require(api("git/ref/heads/main")["object"]["sha"] == api(f"git/ref/tags/{tag}")["object"]["sha"]
             == commit, "Published refs disagree")
-    run("gh", "release", "create", tag, "--draft", "--prerelease", "--verify-tag", "--latest=false",
+    run("gh", "release", "create", tag, "--draft", *flags, "--verify-tag", "--latest=false",
         "--target", commit, "--title", f"RookieClip {tag}", "--notes-file", f"docs/releases/{tag}.md")
     run("gh", "release", "upload", tag, *map(str, sorted(ASSETS.iterdir())))
     # A draft does not necessarily resolve through the public /tags route.
     drafts = [r for r in api("releases?per_page=100") if r["tag_name"] == tag]
     require(len(drafts) == 1, "Expected one release draft")
     release = api(f"releases/{drafts[0]['id']}")
-    require(release["draft"] and release["prerelease"] and release["target_commitish"] == commit,
+    require(release["draft"] and release["prerelease"] == preview and release["target_commitish"] == commit,
             "Draft or SHA mismatch")
     verify_upload(release, record)
     require(api(f"git/ref/tags/{tag}")["object"]["sha"] == commit, "Tag changed during upload")
-    run("gh", "release", "edit", tag, "--draft=false", "--prerelease", "--latest=false")
+    run("gh", "release", "edit", tag, "--draft=false", *flags, "--latest=false")
     public = api(f"releases/{release['id']}")
-    require(public["tag_name"] == tag and not public["draft"] and public["prerelease"]
-            and public["published_at"], "Pre-release was not published")
+    require(public["tag_name"] == tag and not public["draft"] and public["prerelease"] == preview
+            and public["published_at"], "Release was not published as planned")
     verify_upload(public, record)
     print(public["html_url"])
 

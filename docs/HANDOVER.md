@@ -19,7 +19,7 @@
 |---|---|
 | 这是什么 | Windows 和 macOS 上的本机剪贴板历史与 Tailscale 私网同步工具，支持文本、图片和文件 |
 | 桌面入口 | 正式界面共用 `crates/daemon/ui`。快捷面板默认是 Windows `Alt+V`、Mac `Option+V`。原生平台代码位于 `crates/daemon/src/desktop` |
-| 版本进度 | [1.0.0-rc.1](releases/v1.0.0-rc.1.md) 准备中。隐私默认值只应用于新库，现有设置与旧库无配置行的行为保持不变 |
+| 版本进度 | [1.0.0-rc.2](releases/v1.0.0-rc.2.md) 改进 Mac 进程监督、意外退出恢复和诊断。升级后请[确认固定入口版本](macos-sparkle-test.md#确认入口版本) |
 | 发布入口 | 按[发布手册](releasing.md)在 main 演练 RC 或正式版，再核对产物与真机验收记录 |
 | 安装产物 | Windows x64 安装器、ZIP 和 win-preview 清单。Apple 芯片 Mac 提供 DMG、ZIP 和签名更新。停止发布 Intel Mac 构建 |
 | 绝对不能做 | 逆向闭源二进制；复制 `_research/` 里那份非商业许可的代码；把同步逻辑做成 Windows 服务 |

@@ -262,6 +262,8 @@ def prepare(output, port, identity, driver=None):
                 volume, executable, version, BUNDLE_ID, documents, notices_text,
                 (framework, feed_url, public, trial_build(number)), app_name=APP_NAME,
                 plist_overrides=plist, identity=template, paste_arch=architecture if hosted_identity else None,
+                # CI starts with the original fixed entry and upgrades it on the next hop.
+                launcher_revision="1" if driver and number == 2 else "2",
             )
             if hosted_identity and number == 2:
                 identity_digest = bundle_digest(app / "Contents/Helpers" / f"{IDENTITY_NAME}.app")

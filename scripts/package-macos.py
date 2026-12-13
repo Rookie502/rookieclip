@@ -98,7 +98,7 @@ def write_checksum(path):
     return checksum
 
 
-def create_launcher(destination, executable, desktop, identifier, display_name, paste_name, seed=None):
+def create_launcher(destination, executable, desktop, identifier, display_name, paste_name, seed=None, *, revision="2"):
     """Seal a fixed launcher. Only the initial DMG needs the desktop seed."""
     contents = destination / "Contents"
     binary = contents / "MacOS" / "rookieclip-launcher"
@@ -120,7 +120,7 @@ def create_launcher(destination, executable, desktop, identifier, display_name, 
         "CFBundleIconFile": f"{APP_NAME}.icns",
         "CFBundleInfoDictionaryVersion": "6.0",
         "CFBundlePackageType": "APPL",
-        "CFBundleVersion": "1",
+        "CFBundleVersion": revision,
         "CFBundleShortVersionString": "1.0",
         "LSMinimumSystemVersion": "13.0",
         "LSUIElement": True,
@@ -134,7 +134,7 @@ def create_launcher(destination, executable, desktop, identifier, display_name, 
 
 
 def create_app(volume, executable, version, identifier, documents, notices_text, sparkle=None,
-               *, app_name=APP_NAME, plist_overrides=None, identity=None, paste_arch=None):
+               *, app_name=APP_NAME, plist_overrides=None, identity=None, paste_arch=None, launcher_revision="2"):
     app = volume / f"{app_name}.app"
     contents = app / "Contents"
     binaries = contents / "MacOS"
@@ -184,7 +184,7 @@ def create_app(volume, executable, version, identifier, documents, notices_text,
     if paste_arch:
         update_settings.update(RookieClipRuntime=app_name, RookieClipDesktopBundleID=identifier)
         create_launcher(contents / "Helpers/RookieClip Launcher.app", executable, app, identifier,
-                        app_name, plist_overrides["RookieClipPasteHost"])
+                        app_name, plist_overrides["RookieClipPasteHost"], revision=launcher_revision)
     if identity:
         identity_id = f"{identifier}.identity-host"
         update_settings.update(identity_settings(identity.name, identity_id, identity.socket_name, public_key))

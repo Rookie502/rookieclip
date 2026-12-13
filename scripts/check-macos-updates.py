@@ -66,6 +66,11 @@ def driver(source):
             let input = |action| unsafe { rc_trial_input(action) };
             let panel = &ui.panes[QUICK].view;
             match command.as_str() {
+                "quit" => ui.tray_command(workspace::TrayCommand::Exit),
+                "unexpected-zero" => {
+                    std::fs::remove_file(control).unwrap();
+                    std::process::exit(0)
+                }
                 "reader" if ui.capture_ready.load(Ordering::Acquire) => (),
                 "idle" if updater.as_ref().is_some_and(|u| u.status().can_check()) => (),
                 "check" => ui.action(UiAction::CheckUpdate),
@@ -155,6 +160,22 @@ def exercise(config):
         command("check")
         state = wait(trial.trial_version(number), lambda: ready(number, child))
         child = state["desktop"]
+        if number == 3:
+            template = desktop / "Contents/Helpers/RookieClip Launcher.app"
+            def refreshed():
+                return (plistlib.loads((launcher / "Contents/Info.plist").read_bytes())["CFBundleVersion"] == "2"
+                        and trial.bundle_digest(launcher) == trial.bundle_digest(template))
+            wait("signed launcher refreshed", refreshed, 20)
+            trial.run("/usr/bin/codesign", "--verify", "--deep", "--strict", str(launcher))
+            command("quit")
+            wait("explicit quit", lambda: not trial.running(desktop)
+                 and not trial.app_pid(launcher, "rookieclip-launcher"), 15)
+            trial.run("/usr/bin/open", "-g", "-n", str(launcher), "--args", "--panel")
+            state = wait("new launcher active", lambda: ready(number, child))
+            if state["host"] == fixed[0]:
+                raise RuntimeError("Old launcher still running")
+            child = state["desktop"]
+            fixed = None
         actual = (state["host"], trial.bundle_digest(launcher))
         if fixed is None:
             fixed = actual
@@ -211,6 +232,16 @@ def exercise(config):
     if (support / "ci-paste-target").read_text() != "com.apple.TextEdit":
         raise RuntimeError("The helper did not validate the original TextEdit target")
     print("PASS keyboard selection, TextEdit focus restoration and paste request (no AX injection)")
+    # An exit status of zero without RcStop must still be treated as unexpected.
+    pid = trial.app_pid(desktop)
+    command("unexpected-zero")
+    state = wait("unexpected exit recovered", lambda: ready(4, pid), 45)
+    if state["host"] != fixed[0] or not captured(marker):
+        raise RuntimeError("Recovery lost the host or clipboard history")
+    command("reader")
+    os.kill(state["desktop"], signal.SIGKILL)
+    wait("retry budget exhausted", lambda: not trial.running(desktop)
+         and not trial.app_pid(launcher, "rookieclip-launcher"), 15)
 
 
 def main():

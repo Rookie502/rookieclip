@@ -19,7 +19,7 @@ unsafe extern "C" {
     pub(super) fn rc_resident_start(hidden: bool, networked: bool) -> i32;
     pub(super) fn rc_resident_worker() -> bool;
     pub(super) fn rc_resident_probing() -> bool;
-    pub(super) fn rc_resident_ready() -> bool;
+    pub(super) fn rc_resident_ready(networked: bool) -> bool;
     pub(super) fn rc_resident_stop();
     pub(super) fn rc_desktop_prepare();
     pub(super) fn rc_desktop_set_appearance(mode: u32);

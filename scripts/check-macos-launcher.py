@@ -62,9 +62,13 @@ def main():
     def stop():
         if ready.exists():
             data = read_plist(ready)
+            # Stop the supervisor first. Killing just the child now exercises recovery.
+            if matches(data["host"], entry):
+                os.kill(data["host"], signal.SIGTERM)
+                wait_for(lambda: not matches(data["host"], entry), timeout=12)
             if matches(data["desktop"], executable):
                 os.kill(data["desktop"], signal.SIGTERM)
-            wait_for(lambda: not matches(data["host"], entry), timeout=12)
+                wait_for(lambda: not matches(data["desktop"], executable), timeout=12)
 
     try:
         run("/usr/bin/open", "-g", "-n", str(launcher), "--args", "--panel")

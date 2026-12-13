@@ -338,7 +338,7 @@ pub(super) fn run(
         #[cfg(target_os = "macos")]
         if report_ready
             && ui.capture_ready.load(Ordering::Acquire)
-            && unsafe { macos::rc_resident_ready() }
+            && unsafe { macos::rc_resident_ready(networked) }
         {
             report_ready = false;
             if ui.applied.start_on_login {

@@ -17,6 +17,7 @@
 enum { RcRegister = 1, RcMenu, RcLogin, RcApproval, RcReady, RcSwitch, RcCancel, RcStop };
 static int32_t send_host(int32_t operation, uint32_t a, uint32_t b);
 static NSString *control_name(void);
+static void worker_terminating(void);
 static BOOL start_port(NSString *name, CFMessagePortCallBack callback, void *context);
 static CFDataRef receive_event(CFMessagePortRef port, SInt32 event, CFDataRef data, void *context);
 static CFMessagePortRef bridge;
@@ -88,6 +89,8 @@ static NSUInteger activationRequest;
 }
 
 - (void)terminating:(NSNotification *)notice {
+    // AppKit need not run another Slint tick before it exits.
+    if (self.hosted) worker_terminating();
     [self emit:RcExit];
 }
 

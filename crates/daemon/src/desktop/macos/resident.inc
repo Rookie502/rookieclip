@@ -1,6 +1,7 @@
 // Included by desktop.m so the launcher uses the same Carbon and AppKit shell.
 #import <sys/file.h>
 #import <fcntl.h>
+#import <signal.h>
 
 static RCDesktopShell *residentShell;
 static NSString *portName;
@@ -11,7 +12,9 @@ static NSTimeInterval switchDeadline;
 static NSPanel *switchHint;
 static BOOL stopping;
 static pid_t terminatingCandidate;
-static NSTimeInterval recoveryRetryUntil;
+static BOOL retriedDesktop;
+static BOOL workerSwitching;
+static BOOL workerStopping;
 static BOOL recoveryNetworked;
 static uint32_t registeredModifiers, registeredKey;
 static NSString *desktopID;
@@ -49,6 +52,36 @@ static int32_t send_host(int32_t operation, uint32_t a, uint32_t b) {
 static NSString *build_at(NSURL *url) {
     return [NSDictionary dictionaryWithContentsOfURL:
         [url URLByAppendingPathComponent:@"Contents/Info.plist"]][@"CFBundleVersion"];
+}
+
+// Only lifecycle transitions, never clipboard contents, device names or paths.
+static void lifecycle(NSString *reason, pid_t pid) {
+    BOOL host = rc_is_launcher();
+    NSDictionary *ready = host ? nil : [NSDictionary dictionaryWithContentsOfURL:rc_state(@"ready.plist")];
+    NSLog(@"RookieClip lifecycle %@ host=%d desktop=%d build=%@ launcher=%@", reason,
+          host ? getpid() : [ready[@"host"] intValue], host ? pid : getpid(),
+          build_at(rc_worker_url()) ?: @"unknown", host ? [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] : @"-");
+}
+
+static void terminate_launcher(NSString *reason) {
+    stopping = YES;
+    lifecycle(reason, desktopPID);
+    [NSApp terminate:nil];
+}
+
+static void request_stop(BOOL system) {
+    if (!rc_is_worker() || workerStopping) return;
+    if (workerSwitching) {
+        lifecycle(@"worker-exit-sparkle", 0);
+        return;
+    }
+    workerStopping = YES;
+    lifecycle(system ? @"worker-exit-appkit" : @"worker-exit-menu", 0);
+    if (send_host(RcStop, system, 0) != 0) lifecycle(@"worker-stop-unacknowledged", 0);
+}
+
+static void worker_terminating(void) {
+    request_stop(YES);
 }
 
 static BOOL same_desktop(NSRunningApplication *app) {
@@ -108,13 +141,18 @@ static void show_hint(void) {
 
 static void resident_event(void * __unused context, uint32_t event) {
     if (event == RcExit) {
-        if (!switching) deliver(RcQuit);
+        if (!stopping) {
+            stopping = YES;
+            lifecycle(@"launcher-exit-appkit", desktopPID);
+            if (!switching) deliver(RcQuit);
+        }
         return;
     }
     if (event == RcQuit) {
+        lifecycle(@"launcher-menu-quit", desktopPID);
         if (switching) { stopping = YES; return; }
         deliver(RcQuit);
-        [NSApp terminate:nil];
+        terminate_launcher(@"launcher-exit-menu");
         return;
     }
     if (switching || !desktopPID) {
@@ -150,7 +188,7 @@ static void finish_switch(void) {
     [switchHint orderOut:nil];
     if (stopping) {
         deliver(RcQuit);
-        [NSApp terminate:nil];
+        terminate_launcher(@"launcher-exit-after-switch");
         return;
     }
     if (queuedTarget && queuedTarget == NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier)
@@ -185,6 +223,8 @@ static CFDataRef receive_command(CFMessagePortRef __unused port, SInt32 operatio
         case RcApproval: result = rc_desktop_startup_needs_approval(); break;
         case RcReady:
             desktopPID = pid;
+            recoveryNetworked = args[1] != 0;
+            lifecycle(@"worker-ready", pid);
             [@{@"host":@(getpid()), @"desktop":@(pid), @"build":build_at(rc_worker_url()) ?: @""}
                 writeToURL:rc_state(@"ready.plist") atomically:YES];
             finish_switch();
@@ -192,18 +232,24 @@ static CFDataRef receive_command(CFMessagePortRef __unused port, SInt32 operatio
             break;
         case RcSwitch:
             if (desktopPID != pid || switching) return NULL;
-            recoveryRetryUntil = 0;
+            lifecycle(@"sparkle-start", pid);
             switching = YES;
             switchDeadline = NSProcessInfo.processInfo.systemUptime + 90;
             rc_bridge_begin(args[1]);
             break;
         case RcCancel:
-            if (desktopPID == pid) finish_switch();
+            if (desktopPID == pid) {
+                lifecycle(@"sparkle-cancel", pid);
+                finish_switch();
+            }
             break;
         case RcStop:
-            if (desktopPID == pid && !switching) {
-                desktopPID = 0;
-                dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
+            lifecycle(args[1] ? @"RcStop-appkit" : @"RcStop-menu", pid);
+            if (desktopPID == pid && !switching && !stopping) {
+                stopping = YES;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    terminate_launcher(@"launcher-exit-RcStop");
+                });
             }
             break;
         default: return NULL;
@@ -239,39 +285,40 @@ static BOOL recover_desktop(void) {
                    [NSFileManager.defaultManager fileExistsAtPath:worker.path] ? RENAME_SWAP : RENAME_EXCL)) return NO;
     [NSFileManager.defaultManager removeItemAtURL:rc_state(@"pending.plist") error:NULL];
     recoveryNetworked = [pending[@"networked"] boolValue];
-    recoveryRetryUntil = NSProcessInfo.processInfo.systemUptime + 45;
+    retriedDesktop = NO;
+    lifecycle(@"sparkle-rollback", desktopPID);
     launch_desktop(@"--panel", recoveryNetworked);
     return YES;
 }
 
 static void supervise_desktop(void) {
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (!switching) {
+        if (stopping) return;
+        if (desktopPID) {
+            // Launch Services can omit a still-running app. Only ESRCH proves
+            // that the PID which completed the ready handshake has gone away.
+            if (kill(desktopPID, 0) == 0 || errno != ESRCH) return;
+            lifecycle(@"worker-disappeared", desktopPID);
+            [NSFileManager.defaultManager removeItemAtURL:rc_state(@"ready.plist") error:NULL];
+            if (retriedDesktop) {
+                terminate_launcher(@"worker-retry-exhausted");
+                return;
+            }
+            retriedDesktop = YES;
+            lifecycle(@"worker-retry-once", desktopPID);
+            desktopPID = 0;
+            switchDeadline = now + 35;
+            launch_desktop(@"--panel", recoveryNetworked);
+        } else if (now >= switchDeadline) {
+            terminate_launcher(retriedDesktop ? @"worker-retry-timeout" : @"worker-startup-timeout");
+        }
+        return;
+    }
     NSRunningApplication *live = nil;
     for (NSRunningApplication *app in [NSRunningApplication runningApplicationsWithBundleIdentifier:desktopID]) {
         if (same_desktop(app) && !app.isTerminated) { live = app; break; }
     }
-    if (!switching) {
-        if (desktopPID && !live) {
-            // RcStop clears desktopPID on an intentional exit. Give a restored
-            // desktop one retry for an early crash after the ready handshake.
-            NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-            if (now < recoveryRetryUntil && !stopping) {
-                recoveryRetryUntil = 0;
-                desktopPID = 0;
-                switchDeadline = now + 35;
-                [NSFileManager.defaultManager removeItemAtURL:rc_state(@"ready.plist") error:NULL];
-                NSLog(@"RookieClip restored desktop exited early, retrying once");
-                launch_desktop(@"--panel", recoveryNetworked);
-            } else {
-                [NSApp terminate:nil];
-            }
-        }
-        if (!desktopPID && NSProcessInfo.processInfo.systemUptime >= switchDeadline) {
-            NSLog(@"RookieClip desktop did not reach startup readiness");
-            [NSApp terminate:nil];
-        }
-        return;
-    }
-    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     if (live && live.processIdentifier == desktopPID) {
         if (now >= switchDeadline) {
             [NSFileManager.defaultManager removeItemAtURL:rc_state(@"pending.plist") error:NULL];
@@ -280,6 +327,7 @@ static void supervise_desktop(void) {
         return;
     }
     if (desktopPID) {
+        lifecycle(@"sparkle-worker-left", desktopPID);
         desktopPID = 0;
         switchDeadline = now + 35;
     }
@@ -296,8 +344,7 @@ static void supervise_desktop(void) {
         return;
     }
     if (!recover_desktop()) {
-        NSLog(@"RookieClip update: cannot restore previous desktop");
-        [NSApp terminate:nil];
+        terminate_launcher(@"sparkle-rollback-failed");
         return;
     }
     switchDeadline = now + 35;
@@ -451,11 +498,65 @@ int32_t rc_resident_start(bool hidden, bool networked) {
     }
 }
 
+// Sparkle only installs the worker. Refresh a revision-1 launcher once,
+// after the worker has been accepted, without interrupting the running host.
+// The signed template is the same seedless entry used by legacy migration.
+static void refresh_launcher(void) {
+    NSDictionary *ready = [NSDictionary dictionaryWithContentsOfURL:rc_state(@"ready.plist")];
+    if ([ready[@"desktop"] intValue] != getpid()) return;
+    NSRunningApplication *host = [NSRunningApplication
+        runningApplicationWithProcessIdentifier:[ready[@"host"] intValue]];
+    NSURL *outer = host.bundleURL;
+    NSString *identifier = [NSBundle.mainBundle.bundleIdentifier stringByAppendingString:@".launcher"];
+    NSURL *template = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:
+        @"Contents/Helpers/RookieClip Launcher.app"];
+    if (!outer || ![build_at(outer) isEqual:@"1"] || ![build_at(template) isEqual:@"2"]) return;
+    NSDictionary *info = [NSDictionary dictionaryWithContentsOfURL:
+        [outer URLByAppendingPathComponent:@"Contents/Info.plist"]];
+    NSString *path = [NSString stringWithContentsOfURL:rc_state(@"launcher-path")
+        encoding:NSUTF8StringEncoding error:NULL];
+    if (![outer.path isEqual:path] || ![host.bundleIdentifier isEqual:identifier] ||
+        ![info[@"RookieClipLauncher"] boolValue] ||
+        ![info[@"RookieClipDesktopBundleID"] isEqual:NSBundle.mainBundle.bundleIdentifier] ||
+        ![info[@"RookieClipRuntime"] isEqual:[NSBundle.mainBundle objectForInfoDictionaryKey:@"RookieClipRuntime"]] ||
+        ![outer.path isEqual:outer.URLByResolvingSymlinksInPath.path]) {
+        lifecycle(@"launcher-refresh-skipped", 0);
+        return;
+    }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSFileManager *files = NSFileManager.defaultManager;
+        NSURL *stage = [outer.URLByDeletingLastPathComponent URLByAppendingPathComponent:
+            [NSString stringWithFormat:@".rookieclip-%@.app", NSUUID.UUID.UUIDString]];
+        if (!rc_valid_app(outer, identifier) || !rc_valid_app(template, identifier) ||
+            ![files copyItemAtURL:template toURL:stage error:NULL] || !rc_valid_app(stage, identifier) ||
+            ![build_at(outer) isEqual:@"1"] ||
+            renamex_np(stage.fileSystemRepresentation, outer.fileSystemRepresentation, RENAME_SWAP)) {
+            lifecycle(@"launcher-refresh-failed-reinstall-dmg", 0);
+        } else {
+            lifecycle(@"launcher-refreshed-restart-required", 0);
+        }
+        [files removeItemAtURL:stage error:NULL];
+    });
+}
+
 bool rc_resident_probing(void) {
     return [NSFileManager.defaultManager fileExistsAtPath:rc_state(@"pending.plist").path];
 }
 bool rc_resident_worker(void) { return rc_is_worker(); }
-bool rc_resident_ready(void) { return !rc_is_worker() || send_host(RcReady, 0, 0) == 0; }
-void rc_resident_stop(void) { if (rc_is_worker()) send_host(RcStop, 0, 0); }
-bool rc_resident_switch(uint32_t sequence) { return send_host(RcSwitch, sequence, 0) == 0; }
-void rc_resident_cancel(void) { if (rc_is_worker()) send_host(RcCancel, 0, 0); }
+bool rc_resident_ready(bool networked) {
+    if (!rc_is_worker()) return true;
+    if (send_host(RcReady, networked, 0) != 0) return false;
+    lifecycle(@"worker-ready-acknowledged", 0);
+    refresh_launcher();
+    return true;
+}
+void rc_resident_stop(void) { request_stop(NO); }
+bool rc_resident_switch(uint32_t sequence) {
+    workerSwitching = send_host(RcSwitch, sequence, 0) == 0;
+    if (workerSwitching) lifecycle(@"worker-sparkle-start", 0);
+    return workerSwitching;
+}
+void rc_resident_cancel(void) {
+    workerSwitching = NO;
+    if (rc_is_worker()) send_host(RcCancel, 0, 0);
+}

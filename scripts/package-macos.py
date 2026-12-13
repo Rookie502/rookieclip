@@ -134,7 +134,7 @@ def create_launcher(destination, executable, desktop, identifier, display_name, 
 
 
 def create_app(volume, executable, version, identifier, documents, notices_text, sparkle=None,
-               *, app_name=APP_NAME, plist_overrides=None, identity=None, paste_arch=None, launcher_revision="2"):
+               *, app_name=APP_NAME, plist_overrides=None, identity=None, paste_arch=None, legacy_launcher=None):
     app = volume / f"{app_name}.app"
     contents = app / "Contents"
     binaries = contents / "MacOS"
@@ -183,8 +183,9 @@ def create_app(volume, executable, version, identifier, documents, notices_text,
         }
     if paste_arch:
         update_settings.update(RookieClipRuntime=app_name, RookieClipDesktopBundleID=identifier)
-        create_launcher(contents / "Helpers/RookieClip Launcher.app", executable, app, identifier,
-                        app_name, plist_overrides["RookieClipPasteHost"], revision=launcher_revision)
+        create_launcher(contents / "Helpers/RookieClip Launcher.app", legacy_launcher or executable,
+                        app, identifier, app_name, plist_overrides["RookieClipPasteHost"],
+                        revision="1" if legacy_launcher else "2")
     if identity:
         identity_id = f"{identifier}.identity-host"
         update_settings.update(identity_settings(identity.name, identity_id, identity.socket_name, public_key))

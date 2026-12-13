@@ -208,7 +208,7 @@ def trial_executables(work, target, architecture, identity, driver=None):
         yield number, executable, package.notices(metadata, daemon["id"]), None
 
 
-def prepare(output, port, identity, driver=None):
+def prepare(output, port, identity, driver=None, legacy_launcher=None):
     if output.exists():
         raise RuntimeError(f"Choose a fresh output directory. This path exists: {output}")
     run("/usr/bin/xcrun", "--find", "swift", capture=True)
@@ -263,7 +263,7 @@ def prepare(output, port, identity, driver=None):
                 (framework, feed_url, public, trial_build(number)), app_name=APP_NAME,
                 plist_overrides=plist, identity=template, paste_arch=architecture if hosted_identity else None,
                 # CI starts with the original fixed entry and upgrades it on the next hop.
-                launcher_revision="1" if driver and number == 2 else "2",
+                legacy_launcher=legacy_launcher if number == 2 else None,
             )
             if hosted_identity and number == 2:
                 identity_digest = bundle_digest(app / "Contents/Helpers" / f"{IDENTITY_NAME}.app")

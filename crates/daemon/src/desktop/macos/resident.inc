@@ -2,6 +2,7 @@
 #import <sys/file.h>
 #import <fcntl.h>
 #import <signal.h>
+#import <sys/stat.h>
 
 static RCDesktopShell *residentShell;
 static NSString *portName;
@@ -58,9 +59,24 @@ static NSString *build_at(NSURL *url) {
 static void lifecycle(NSString *reason, pid_t pid) {
     BOOL host = rc_is_launcher();
     NSDictionary *ready = host ? nil : [NSDictionary dictionaryWithContentsOfURL:rc_state(@"ready.plist")];
-    NSLog(@"RookieClip lifecycle %@ host=%d desktop=%d build=%@ launcher=%@", reason,
-          host ? getpid() : [ready[@"host"] intValue], host ? pid : getpid(),
-          build_at(rc_worker_url()) ?: @"unknown", host ? [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] : @"-");
+    NSString *build = host ? build_at(rc_worker_url()) :
+        [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"];
+    NSString *line = [NSString stringWithFormat:@"%@ %@ host=%d desktop=%d build=%@ launcher=%@\n",
+        NSDate.date, reason, host ? getpid() : [ready[@"host"] intValue], host ? pid : getpid(),
+        build ?: @"unknown", host ? [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] : @"-"];
+    NSLog(@"RookieClip lifecycle %@", line);
+    // Keep an exportable record even when unified logging has already expired.
+    int fd = open(rc_state(@"lifecycle.log").fileSystemRepresentation,
+                  O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+    if (fd < 0) return;
+    struct stat info;
+    if (!fstat(fd, &info) && S_ISREG(info.st_mode) && info.st_nlink == 1 &&
+        !flock(fd, LOCK_EX | LOCK_NB)) {
+        if (info.st_size > 128 * 1024) ftruncate(fd, 0);
+        const char *bytes = line.UTF8String;
+        write(fd, bytes, strlen(bytes));
+    }
+    close(fd);
 }
 
 static void terminate_launcher(NSString *reason) {
@@ -222,6 +238,7 @@ static CFDataRef receive_command(CFMessagePortRef __unused port, SInt32 operatio
         case RcLogin: result = rc_desktop_set_startup(args[1] != 0); break;
         case RcApproval: result = rc_desktop_startup_needs_approval(); break;
         case RcReady:
+            if (switching && pid != desktopPID) retriedDesktop = NO;
             desktopPID = pid;
             recoveryNetworked = args[1] != 0;
             lifecycle(@"worker-ready", pid);
@@ -511,11 +528,21 @@ static void refresh_launcher(void) {
     NSURL *template = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:
         @"Contents/Helpers/RookieClip Launcher.app"];
     if (!outer || ![build_at(outer) isEqual:@"1"] || ![build_at(template) isEqual:@"2"]) return;
+    // A shared DMG installation also bootstraps other users. A seedless
+    // launcher cannot replace it without breaking those first launches.
+    NSURL *seed = [[outer URLByAppendingPathComponent:@"Contents/Helpers"]
+        URLByAppendingPathComponent:rc_worker_url().lastPathComponent];
+    if (![outer.path hasPrefix:[NSHomeDirectory() stringByAppendingString:@"/"]] &&
+        [NSFileManager.defaultManager fileExistsAtPath:seed.path]) {
+        lifecycle(@"launcher-shared-seed-reinstall-dmg", 0);
+        return;
+    }
     NSDictionary *info = [NSDictionary dictionaryWithContentsOfURL:
         [outer URLByAppendingPathComponent:@"Contents/Info.plist"]];
     NSString *path = [NSString stringWithContentsOfURL:rc_state(@"launcher-path")
         encoding:NSUTF8StringEncoding error:NULL];
     if (![outer.path isEqual:path] || ![host.bundleIdentifier isEqual:identifier] ||
+        ![host.executableURL.path isEqual:[outer.path stringByAppendingPathComponent:@"Contents/MacOS/rookieclip-launcher"]] ||
         ![info[@"RookieClipLauncher"] boolValue] ||
         ![info[@"RookieClipDesktopBundleID"] isEqual:NSBundle.mainBundle.bundleIdentifier] ||
         ![info[@"RookieClipRuntime"] isEqual:[NSBundle.mainBundle objectForInfoDictionaryKey:@"RookieClipRuntime"]] ||
@@ -529,7 +556,7 @@ static void refresh_launcher(void) {
             [NSString stringWithFormat:@".rookieclip-%@.app", NSUUID.UUID.UUIDString]];
         if (!rc_valid_app(outer, identifier) || !rc_valid_app(template, identifier) ||
             ![files copyItemAtURL:template toURL:stage error:NULL] || !rc_valid_app(stage, identifier) ||
-            ![build_at(outer) isEqual:@"1"] ||
+            host.isTerminated || ![build_at(outer) isEqual:@"1"] ||
             renamex_np(stage.fileSystemRepresentation, outer.fileSystemRepresentation, RENAME_SWAP)) {
             lifecycle(@"launcher-refresh-failed-reinstall-dmg", 0);
         } else {

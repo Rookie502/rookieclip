@@ -1,5 +1,32 @@
 # macOS 真机验收
 
+## 自行退出与固定入口回归
+
+以下步骤适用于包含入口修复的构建。已发布的 1.0.0-rc.1 没有这组诊断。固定入口和桌面进程均可能以状态码 0 结束。仅凭退出先后、状态码或两个程序的 SHA-256 不同，无法断定用户点了退出。
+
+### 确认入口版本
+
+在 Finder 中找到实际启动的应用。以下命令适用于「应用程序」中的安装，若安装在个人目录，请改用 `$HOME/Applications/RookieClip.app`。
+
+```sh
+app="/Applications/RookieClip.app"
+plutil -extract CFBundleVersion raw "$app/Contents/Info.plist"
+tail -n 40 "$HOME/Library/Application Support/RookieClip/Desktop/lifecycle.log"
+```
+
+入口版本为 `2` 时，完全退出并重新打开应用后，日志中的 `worker-ready` 应显示 `launcher=2`。桌面版本在「关于」单独核对。Sparkle 安装桌面后，桌面在就绪时检查旧入口。符合条件的个人安装会更新磁盘上的入口，当前入口进程会继续运行至退出。若日志出现 `launcher-refreshed-restart-required`，请通过菜单栏退出，再重新打开一次。
+
+若安装位置不可写、旧入口未通过校验或共享安装包含其他用户首次启动需要的桌面副本，请退出后用包含新版入口的官方 DMG 替换原位置的应用，再重新打开。请保留用户数据目录、已授权的粘贴助手和身份助手。个人目录的自动升级沿用旧版迁移时的精简入口，若手动删除整个 Desktop 目录，需要重新安装完整 DMG。
+
+### 判读日志与验收
+
+- 用菜单栏「退出」结束，检查入口和桌面都退出且没有重新拉起。菜单选择、桌面请求、AppKit 终止和入口收到的 `RcStop` 各有独立日志。AppKit 通知只能说明进入了终止流程，不能据此判断是哪个人或进程发起。
+- 仅在隔离试验环境结束已就绪的桌面进程。若没有退出请求或更新任务，入口应保留，记录 `worker-disappeared` 和 `worker-retry-once`，并在 35 秒内收到新 PID 的 `worker-ready`。再次意外结束时记录 `worker-retry-exhausted` 并退出，避免循环重启。恢复超时记录 `worker-retry-timeout`。
+- Sparkle 切换和回退使用自己的监督流程。检查 `sparkle-start`、`sparkle-rollback`、桌面就绪及助手权限，确认没有误触发普通恢复。
+- 如再次自行退出，提供大致时间、系统版本及对应时段的 `lifecycle.log`。文件只含时间、固定事件、进程号和版本，约 128 KiB 时清空重记。请勿上传数据库、剪贴板内容、私钥或整个用户目录。
+
+GitHub 托管的 Mac 回归使用已核对 SHA-256 的 beta.13 入口可执行文件，重新签入独立试验包。桌面由待测源码构建，使用本地更新源和测试密钥。测试会检查入口更新、重新启动、意外零状态退出、重试上限及正常退出。日常设备上的登录项、授权和长期稳定性仍需在真实环境核对。
+
 ## 已配对设备的钥匙串迁移
 
 使用 Apple 芯片 Mac，从当前仓库根目录运行。需要 Xcode Command Line Tools、Python 3.11 或更高版本和 Rust stable 1.96 或更高版本。使用当前源码模拟 beta.9 → beta.13 → 1.0.0-rc.1 → 1.0.0，并用 1.0.1 故障包验证回退。使用本地签名和回环更新源。旧版预编译套件的版本序列不同，请勿混用。真实发行包还需按[发布手册](releasing.md)单独验收。

@@ -1,6 +1,10 @@
 // Linked only into the disposable desktop compiled by check-macos-updates.py.
 // Deliver events through AppKit, never to an external process.
 bool rc_trial_input(int32_t action) {
+    if (action == 7) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
+        return true;
+    }
     NSString *front = NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier;
     if (action == 0) return [front isEqualToString:@"com.apple.TextEdit"];
     if (action == 1) return [front isEqualToString:@"com.apple.finder"];

@@ -10,6 +10,7 @@ import sqlite3
 import sys
 import threading
 import time
+import zipfile
 from functools import partial
 
 spec = importlib.util.spec_from_file_location("trial", Path(__file__).with_name("test-macos-sparkle.py"))
@@ -26,6 +27,23 @@ desktop = runtime / launcher.name
 helper = launcher.with_name(f"{trial.HOST_NAME}.app")
 control = support / "ci-request"
 port = 48779
+
+
+def beta_launcher():
+    # Use the shipped executable, re-sealed under the isolated trial bundle ID.
+    archive = scratch / "beta13.zip"
+    url = ("https://github.com/Rookie502/rookieclip/releases/download/v0.1.0-beta.13/"
+           "rookieclip-v0.1.0-beta.13-macos-arm64.app.zip")
+    trial.run("/usr/bin/curl", "-fsSL", "--retry", "3", "--max-time", "90", url, "-o", str(archive))
+    if trial.file_digest(archive) != "7b4617f41259b5c3fc238f0061ff6b84c45d06656efe53546f9b1bcc27bf41ca":
+        raise RuntimeError("Unexpected beta.13 archive")
+    entry = scratch / "beta13-launcher"
+    with zipfile.ZipFile(archive) as package:
+        entry.write_bytes(package.read("RookieClip.app/Contents/Helpers/RookieClip Launcher.app/"
+                                       "Contents/MacOS/rookieclip-launcher"))
+    entry.chmod(0o755)
+    print("Using verified beta.13 launcher executable", flush=True)
+    return entry
 
 
 def driver(source):
@@ -67,6 +85,7 @@ def driver(source):
             let panel = &ui.panes[QUICK].view;
             match command.as_str() {
                 "quit" => ui.tray_command(workspace::TrayCommand::Exit),
+                "appkit-quit" if input(7) => (),
                 "unexpected-zero" => {
                     std::fs::remove_file(control).unwrap();
                     std::process::exit(0)
@@ -160,6 +179,8 @@ def exercise(config):
         command("check")
         state = wait(trial.trial_version(number), lambda: ready(number, child))
         child = state["desktop"]
+        if number == 2 and plistlib.loads((launcher / "Contents/Info.plist").read_bytes())["CFBundleVersion"] != "1":
+            raise RuntimeError("Expected the legacy launcher")
         if number == 3:
             template = desktop / "Contents/Helpers/RookieClip Launcher.app"
             def refreshed():
@@ -242,6 +263,15 @@ def exercise(config):
     os.kill(state["desktop"], signal.SIGKILL)
     wait("retry budget exhausted", lambda: not trial.running(desktop)
          and not trial.app_pid(launcher, "rookieclip-launcher"), 15)
+    trial.run("/usr/bin/open", "-g", "-n", str(launcher), "--args", "--panel")
+    wait("reopen", lambda: ready(4, state["desktop"]))
+    command("appkit-quit")
+    wait("AppKit quit without restart", lambda: not trial.running(desktop)
+         and not trial.app_pid(launcher, "rookieclip-launcher"), 15)
+    events = (runtime / "lifecycle.log").read_text()
+    if events.count("worker-retry-once") != 1 or "RcStop-appkit" not in events or "worker-retry-exhausted" not in events:
+        raise RuntimeError("Unexpected exit diagnostics")
+    print("PASS lifecycle diagnostics", flush=True)
 
 
 def main():
@@ -251,7 +281,7 @@ def main():
     if any(path.exists() for path in (support, launcher, helper, output)):
         raise RuntimeError("Refusing to touch an existing trial")
     report.mkdir(parents=True, exist_ok=True)
-    trial.prepare(output, port, True, driver)
+    trial.prepare(output, port, True, driver, legacy_launcher=beta_launcher())
     launcher.parent.mkdir(exist_ok=True)
     handler = partial(trial.FeedHandler, directory=str(output / "feed"))
     with trial.ThreadingHTTPServer(("127.0.0.1", port), handler) as server:
@@ -260,6 +290,8 @@ def main():
         try:
             exercise(json.loads((output / "trial.json").read_text()))
         finally:
+            if (runtime / "lifecycle.log").is_file():
+                (report / "lifecycle.log").write_bytes((runtime / "lifecycle.log").read_bytes())
             server.shutdown()
             thread.join()
             for app, binary in [(desktop, trial.package.PACKAGE), (launcher, "rookieclip-launcher"),

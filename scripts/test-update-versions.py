@@ -28,7 +28,7 @@ class UpdateVersions(unittest.TestCase):
         self.assertEqual(release.TARGETS, {"aarch64-apple-darwin": "arm64"})
         self.assertEqual(release.sparkle_version("0.1.0-beta.13"), "40020013")
         repository = "Rookie502/rookieclip"
-        for version in ("0.1.0-beta.13", "1.0.0-rc.1"):
+        for version in ("0.1.0-beta.13", "1.0.0-rc.1", "1.0.0-rc.2"):
             self.assertEqual(release.feed_url(repository, "arm64", version),
                              f"https://raw.githubusercontent.com/{repository}/macos-preview/appcast-arm64.xml")
 
@@ -37,7 +37,11 @@ class UpdateVersions(unittest.TestCase):
         name = "appcast-arm64.xml"
         self.assertEqual(release.feed_url(repository, "arm64", "1.0.0"),
                          f"https://github.com/{repository}/releases/latest/download/{name}")
-        for version in ("1.0.0-rc.1", "1.0.0"):
+        self.assertEqual(release.sparkle_version("1.0.0-rc.2"), "40000030002")
+        self.assertEqual(release.sparkle_version("1.0.0"), "40000040000")
+        self.assertEqual(release.feed_url(repository, "arm64", "1.0.1"),
+                         release.feed_url(repository, "arm64", "1.0.0"))
+        for version in ("1.0.0-rc.1", "1.0.0-rc.2", "1.0.0", "1.0.1"):
             with tempfile.TemporaryDirectory() as directory:
                 feed = Path(directory) / name
                 bundle = feed.with_name(f"rookieclip-v{version}-macos-arm64.app.zip")

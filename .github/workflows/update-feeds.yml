@@ -75,5 +75,6 @@ jobs:
           name="appcast-arm64.xml"
           check_file "https://raw.githubusercontent.com/$GH_REPO/macos-preview/$name" "assets/$name"
           if [[ "$TAG" != *-* ]]; then
+            check_file "https://github.com/$GH_REPO/releases/latest/download/releases.win-preview.json" assets/releases.win-preview.json
             check_file "https://github.com/$GH_REPO/releases/latest/download/$name" "assets/$name"
           fi

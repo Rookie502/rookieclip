@@ -22,9 +22,9 @@ class Tests(unittest.TestCase):
                 release.next_version(current, previous)
 
     def test_stable_requires_explicit_matching_published_rc(self):
-        rc = "1.0.0-rc.1"
+        rc = "1.0.0-rc.2"
         self.assertEqual(release.next_version(rc, rc, "1.0.0"), "1.0.0")
-        self.assertEqual(release.next_version(rc, rc), "1.0.0-rc.2")
+        self.assertEqual(release.next_version(rc, rc), "1.0.0-rc.3")
         for current, previous, target in [
             (rc, "0.1.0-beta.13", "1.0.0"), (rc, rc, "1.0.1"), (rc, rc, "v1.0.0"),
             (rc, rc, "1.0.0-rc.2"), ("1.0.0-beta.1", "1.0.0-beta.1", "1.0.0"),

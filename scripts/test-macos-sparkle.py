@@ -101,7 +101,7 @@ def select_version(source, previous, current):
 
 def trial_version(number):
     if len(BUILDS) == 4:
-        return ("0.1.0-beta.9", "0.1.0-beta.13", "1.0.0-rc.1", "1.0.0", "1.0.1")[number - 1]
+        return ("0.1.0-beta.9", "0.1.0-beta.13", "1.0.0-rc.2", "1.0.0", "1.0.1")[number - 1]
     return f"0.1.{number}"
 
 

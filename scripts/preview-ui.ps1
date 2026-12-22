@@ -42,9 +42,9 @@ function Clip($Kind, $Title, $Summary, $Origin, $Time, [bool] $Unavailable = $fa
         detail="$Title`n`n$Summary";pinned=$false;favorite=$false;unavailable=$Unavailable
     }
 }
-function Field($Label, $Description, $Editor, $Value, $Choices = @(), $Choice = 0) {
+function Field($Label, $Description, $Editor, $Value, $Choices = @(), $Choice = 0, $Id = 0) {
     @{
-        id=0; section=$sections[$Page]; label=$Label; description=$Description
+        id=$Id; section=$sections[$Page]; label=$Label; description=$Description
         editor=$Editor; value=$Value; choices=$Choices; choice=$Choice
     }
 }
@@ -85,15 +85,19 @@ if ($Page -ne 'quick') {
         'general' {
             $statusIcon = if ($macos) { '菜单栏' } else { '托盘' }
             $hotkey = if ($macos) { 'Option+V' } else { 'Alt+V' }
-            Field '登录时启动' "随 $Platform 登录启动 RookieClip" 0 'true'
-            Field "登录启动时仅显示$statusIcon" "从$statusIcon 打开主窗口" 0 'false'
-            Field "从$statusIcon 打开时复制最新记录" '将最新历史复制到本机剪贴板' 0 'false'
-            Field '单击条目后复制并收起' '复制成功后收起快捷面板' 0 'true'
-            Field '界面缩放' '应用于快捷面板、历史和设置' 2 '90%' @('80%','90%','100%','110%','125%') 1
-            Field '历史窗口默认置顶' '也可以用历史页右上角的按钮临时切换' 0 'true'
-            Field '快捷面板热键' "例如 $hotkey" 1 $hotkey
-            Field '主题' '设置应用的明暗' 2 '浅色' @('浅色','深色') ([int]($Theme -eq 'dark'))
-            Field '强调色' '用于选中条目和主要操作' 2 '青绿' @('青绿','海蓝','蓝紫','莓红','赤陶','岩灰') 0
+            Field '登录时启动' "随 $Platform 登录启动 RookieClip" 0 'true' -Id 0
+            Field "登录启动时仅显示$statusIcon" "从$statusIcon 打开主窗口" 0 'false' -Id 1
+            Field "从$statusIcon 打开时复制最新记录" '将最新历史复制到本机剪贴板' 0 'false' -Id 2
+            Field '状态栏图标单击动作' "设置单击$statusIcon 图标时的动作" 2 '快捷面板' @('快捷面板','主窗口','切换隐身模式','只复制最新一条') -Id 28
+            Field '单击条目后复制并收起' '在快捷面板里单击条目，复制成功后收起面板' 0 'true' -Id 3
+            Field '单击条目后自动粘贴' '粘贴到打开面板前的窗口，优先于单击复制' 0 (($Scenario -eq 'long').ToString().ToLowerInvariant()) -Id 30
+            Field '粘贴后收起快捷面板' '自动粘贴后收起面板' 0 'true' -Id 26
+            Field '界面缩放' '应用于快捷面板、历史和设置' 2 '90%' @('80%','90%','100%','110%','125%') 1 -Id 4
+            Field '历史窗口默认置顶' '也可以用历史页右上角的按钮临时切换' 0 'true' -Id 5
+            Field '快捷面板热键' "例如 $hotkey" 1 $hotkey -Id 6
+            Field '可见时按快捷键收起' '开启后，面板即使没有焦点，再按快捷键也会收起' 0 'false' -Id 27
+            Field '主题' '设置应用的明暗' 2 '浅色' @('浅色','深色') ([int]($Theme -eq 'dark')) -Id 7
+            Field '强调色' '用于选中条目和主要操作' 2 '青绿' @('青绿','海蓝','蓝紫','莓红','赤陶','岩灰') -Id 8
         }
         'storage' {
             $limitCount = if ($Scenario -eq 'unlimited') { '' } else { '200' }
@@ -119,9 +123,11 @@ if ($Page -ne 'quick') {
             Field '隐身模式' '暂停保存、发送以及接收写回' 0 'false'
         }
     })
-    $firstField = @{general=0;storage=9;privacy=19;about=29}[$Page]
-    for ($index = 0; $index -lt $data.fields.Count; $index++) {
-        $data.fields[$index].id = $firstField + $index
+    if ($Page -ne 'general') {
+        $firstField = @{storage=9;privacy=19;about=29}[$Page]
+        for ($index = 0; $index -lt $data.fields.Count; $index++) {
+            $data.fields[$index].id = $firstField + $index
+        }
     }
     $data.devices = @(
         @{name='ThinkBook14';address='100.64.0.15';status='已配对 · 在线';online=$true;paired=$true},

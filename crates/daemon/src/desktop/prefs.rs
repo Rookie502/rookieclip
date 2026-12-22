@@ -56,6 +56,7 @@ enum Field {
     CloseVisibleOnHotkey,
     TrayClick,
     UpdateInterval,
+    QuickClickPaste,
 }
 use Field::*;
 
@@ -124,10 +125,17 @@ const SPECS: &[Spec] = &[
         Input::Check,
     ),
     Spec(
+        QuickClickPaste,
+        GENERAL,
+        "单击条目后自动粘贴",
+        "粘贴到打开面板前的窗口，优先于单击复制",
+        Input::Check,
+    ),
+    Spec(
         CloseAfterPaste,
         GENERAL,
         "粘贴后收起快捷面板",
-        "按 Enter 粘贴成功后收起面板",
+        "自动粘贴后收起面板",
         Input::Check,
     ),
     Spec(
@@ -896,6 +904,7 @@ fn field_value(field: Field, p: &Preferences) -> String {
             .into(),
         UpdateInterval => p.update_check_minutes.to_string(),
         QuickClick => p.quick_click_to_copy.to_string(),
+        QuickClickPaste => p.quick_click_to_paste.to_string(),
         CloseAfterPaste => p.close_quick_after_paste.to_string(),
         CloseVisibleOnHotkey => p.close_visible_quick_on_hotkey.to_string(),
         Top => p.always_on_top.to_string(),
@@ -959,6 +968,7 @@ impl Change {
             }
             UpdateInterval => p.update_check_minutes = number()?,
             QuickClick => p.quick_click_to_copy = checked,
+            QuickClickPaste => p.quick_click_to_paste = checked,
             CloseAfterPaste => p.close_quick_after_paste = checked,
             CloseVisibleOnHotkey => p.close_visible_quick_on_hotkey = checked,
             Top => p.always_on_top = checked,

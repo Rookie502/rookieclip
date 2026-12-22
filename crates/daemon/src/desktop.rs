@@ -1072,10 +1072,19 @@ impl Desktop {
             UiAction::Select(pane, row) => self.panes[pane].view.select(row),
             UiAction::Row(pane, row, double) => {
                 self.panes[pane].view.select(row);
-                let quick_click = pane == QUICK && self.shared.read().unwrap().quick_click_to_copy;
-                if double && !quick_click {
+                let (copy_on_click, paste_on_click) = if pane == QUICK {
+                    let preferences = self.shared.read().unwrap();
+                    (
+                        preferences.quick_click_to_copy,
+                        preferences.quick_click_to_paste,
+                    )
+                } else {
+                    (false, false)
+                };
+                let act_on_click = copy_on_click || paste_on_click;
+                if double && !act_on_click {
                     self.select(pane, pane == QUICK);
-                } else if !double && quick_click && self.panes[QUICK].view.visible() {
+                } else if !double && act_on_click && self.panes[QUICK].view.visible() {
                     if self
                         .selecting
                         .as_ref()
@@ -1083,7 +1092,7 @@ impl Desktop {
                     {
                         self.selecting = None;
                     }
-                    self.select(pane, false);
+                    self.select(pane, paste_on_click);
                 }
             }
             UiAction::Copy(pane, paste) => self.select(pane, paste),

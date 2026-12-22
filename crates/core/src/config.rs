@@ -61,6 +61,7 @@ pub struct Preferences {
     pub tray_click_action: TrayClickAction,
     pub copy_latest_on_tray_open: bool,
     pub quick_click_to_copy: bool,
+    pub quick_click_to_paste: bool,
     pub close_quick_after_paste: bool,
     pub close_visible_quick_on_hotkey: bool,
     pub always_on_top: bool,
@@ -101,6 +102,7 @@ impl Default for Preferences {
             tray_click_action: TrayClickAction::QuickPanel,
             copy_latest_on_tray_open: false,
             quick_click_to_copy: false,
+            quick_click_to_paste: false,
             close_quick_after_paste: true,
             close_visible_quick_on_hotkey: false,
             always_on_top: true,
@@ -413,6 +415,7 @@ mod tests {
         assert_eq!(existing.tray_click_action, TrayClickAction::QuickPanel);
         assert_eq!(existing.quick_panel_size, None);
         assert!(!existing.quick_click_to_copy);
+        assert!(!existing.quick_click_to_paste);
         assert!(existing.close_quick_after_paste);
         assert!(!existing.close_visible_quick_on_hotkey);
         let preferences = Preferences {
@@ -452,6 +455,7 @@ mod tests {
         let local = Preferences {
             hotkey: "Ctrl+Shift+V".into(),
             quick_panel_size: Some((420, 560)),
+            quick_click_to_paste: true,
             start_on_login: true,
             private_mode: true,
             retention_days: 365,
@@ -468,6 +472,7 @@ mod tests {
         assert_eq!(PortablePreferences::from(&merged), shared);
         assert_eq!(merged.hotkey, local.hotkey);
         assert_eq!(merged.quick_panel_size, local.quick_panel_size);
+        assert!(merged.quick_click_to_paste);
         assert!(merged.start_on_login && merged.private_mode);
         assert_eq!(merged.retention_days, 365);
         assert!(PortablePreferences {

@@ -3842,7 +3842,7 @@ dependencies = [
 
 [[package]]
 name = "rookieclip-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "cc",
  "image",
@@ -3862,7 +3862,7 @@ dependencies = [
 
 [[package]]
 name = "rookieclip-daemon"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "cc",
  "embed-resource",

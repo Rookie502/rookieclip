@@ -32,6 +32,73 @@ pub(super) enum Key {
     Application(PathBuf),
     Image([u8; 32]),
     Detail([u8; 32]),
+    #[cfg(windows)]
+    File {
+        id: i64,
+        created_at: i64,
+        detail: bool,
+    },
+}
+
+impl Key {
+    pub fn preview(entry: &rookieclip_core::storage::HistoryEntry, detail: bool) -> Option<Self> {
+        #[cfg(windows)]
+        if entry.file_count == Some(1) && image_file_name(Path::new(&entry.content.text)) {
+            return Some(Self::File {
+                id: entry.id,
+                created_at: entry.created_at,
+                detail,
+            });
+        }
+        entry.image_hash.map(|hash| {
+            if detail {
+                Self::Detail(hash)
+            } else {
+                Self::Image(hash)
+            }
+        })
+    }
+}
+
+#[cfg(windows)]
+fn image_file_name(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ["png", "jpg", "jpeg", "bmp", "gif", "webp"]
+                .iter()
+                .any(|kind| ext.eq_ignore_ascii_case(kind))
+        })
+}
+
+#[cfg(windows)]
+#[derive(Clone, PartialEq)]
+pub(super) struct Stamp {
+    path: PathBuf,
+    size: u64,
+    modified: std::time::SystemTime,
+}
+
+#[cfg(windows)]
+pub(super) struct FileVisual<T> {
+    pub image: Option<T>,
+    pub summary: String,
+    pub unavailable: bool,
+    stamp: Option<Stamp>,
+    checked: std::time::Instant,
+}
+
+#[cfg(windows)]
+impl FileVisual<Bitmap> {
+    fn fallback(summary: &str, unavailable: bool) -> Self {
+        Self {
+            image: None,
+            summary: summary.into(),
+            unavailable,
+            stamp: None,
+            checked: std::time::Instant::now(),
+        }
+    }
 }
 
 pub(super) struct App {
@@ -58,12 +125,21 @@ impl Bitmap {
 pub(super) enum Visual {
     App(App),
     Bitmap(Bitmap),
+    #[cfg(windows)]
+    File(FileVisual<Bitmap>),
+    #[cfg(windows)]
+    Unchanged,
     Missing,
 }
 
 pub(super) enum Cached {
-    App { name: String, icon: Image },
+    App {
+        name: String,
+        icon: Image,
+    },
     Image(Image),
+    #[cfg(windows)]
+    File(FileVisual<Image>),
     Missing,
 }
 
@@ -82,7 +158,16 @@ impl Cache {
 
     pub fn insert(&mut self, key: Key, visual: Visual) {
         const LIMIT: usize = 160;
-        if self.order.len() == LIMIT {
+        #[cfg(windows)]
+        if matches!(visual, Visual::Unchanged) {
+            if let Some(Cached::File(file)) = self.values.get_mut(&key) {
+                file.checked = std::time::Instant::now();
+            }
+            return;
+        }
+        if self.values.contains_key(&key) {
+            self.order.retain(|other| other != &key);
+        } else if self.order.len() == LIMIT {
             if let Some(old) = self.order.pop_front() {
                 self.values.remove(&old);
             }
@@ -94,6 +179,16 @@ impl Cache {
                 icon: app.icon.map(Bitmap::image).unwrap_or_default(),
             },
             Visual::Bitmap(bitmap) => Cached::Image(bitmap.image()),
+            #[cfg(windows)]
+            Visual::Unchanged => unreachable!(),
+            #[cfg(windows)]
+            Visual::File(file) => Cached::File(FileVisual {
+                image: file.image.map(Bitmap::image),
+                summary: file.summary,
+                unavailable: file.unavailable,
+                checked: file.checked,
+                stamp: file.stamp,
+            }),
             Visual::Missing => Cached::Missing,
         };
         self.values.insert(key, value);
@@ -107,6 +202,8 @@ impl Cache {
 pub(super) fn worker(path: &Path, jobs: Receiver<Key>, results: Sender<(Key, Visual)>) {
     for key in jobs {
         let visual = match &key {
+            #[cfg(windows)]
+            Key::File { .. } => unreachable!("file previews use a separate queue"),
             Key::Application(path) => Visual::App(application(path)),
             Key::Image(hash) | Key::Detail(hash) => match if matches!(key, Key::Detail(_)) {
                 History::thumbnail(path, *hash, 520, 350)
@@ -299,4 +396,122 @@ fn application(path: &Path) -> App {
                 })
         });
     App { name, icon }
+}
+
+#[cfg(windows)]
+pub(super) fn file_worker(
+    database: &Path,
+    jobs: Receiver<(Key, Option<Stamp>)>,
+    results: Sender<(Key, Visual)>,
+) {
+    for (key, previous) in jobs {
+        let Key::File {
+            id,
+            created_at,
+            detail,
+        } = key
+        else {
+            continue;
+        };
+        let visual = match read_preview(database, id, created_at, detail, previous) {
+            Ok(visual) => visual,
+            Err(rookieclip_core::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                Visual::File(FileVisual::fallback("文件已移动或缓存已清理", true))
+            }
+            Err(_) => Visual::File(FileVisual::fallback("无法预览此文件", false)),
+        };
+        if results.send((key, visual)).is_err() {
+            return;
+        }
+    }
+}
+
+#[cfg(windows)]
+fn read_preview(
+    database: &Path,
+    id: i64,
+    created_at: i64,
+    detail: bool,
+    previous: Option<Stamp>,
+) -> rookieclip_core::Result<Visual> {
+    use rookieclip_core::image_clip::{preview_file, MAX_IMAGE_BYTES};
+    use std::io::{Error, Read};
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::Storage::FileSystem::{
+        GetDriveTypeW, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_REPARSE_POINT,
+    };
+
+    let path = History::preview_file_path(database, id, created_at)?;
+    if !image_file_name(&path) {
+        return Ok(Visual::File(FileVisual::fallback("1 项", false)));
+    }
+    // Never connect to a UNC server, hydrate a cloud placeholder or follow a junction for a thumbnail.
+    const DRIVE_FIXED: u32 = 3;
+    let mut ancestors = path.ancestors().collect::<Vec<_>>();
+    let root = ancestors
+        .pop()
+        .ok_or_else(|| Error::other("missing drive"))?;
+    let drive: Vec<u16> = root.as_os_str().encode_wide().chain(Some(0)).collect();
+    if drive.len() != 4
+        || drive[1] != u16::from(b':')
+        || unsafe { GetDriveTypeW(PCWSTR(drive.as_ptr())) } != DRIVE_FIXED
+    {
+        return Ok(Visual::File(FileVisual::fallback("1 项", false)));
+    }
+    for part in ancestors.into_iter().rev() {
+        let attributes = std::fs::symlink_metadata(part)?.file_attributes();
+        if attributes & (FILE_ATTRIBUTE_REPARSE_POINT.0 | FILE_ATTRIBUTE_OFFLINE.0) != 0 {
+            return Ok(Visual::File(FileVisual::fallback("1 项", false)));
+        }
+    }
+    let meta = std::fs::metadata(&path)?;
+    if !meta.is_file() || meta.len() > MAX_IMAGE_BYTES as u64 {
+        return Ok(Visual::File(FileVisual::fallback("1 项", false)));
+    }
+    let stamp = Stamp {
+        path,
+        size: meta.len(),
+        modified: meta.modified()?,
+    };
+    if previous.as_ref() == Some(&stamp) {
+        return Ok(Visual::Unchanged);
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(&stamp.path)?
+        .take(MAX_IMAGE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    let (width, height) = if detail { (520, 350) } else { (168, 78) };
+    let mut file = FileVisual::fallback("无法预览此文件", false);
+    if let Ok((format, dimensions, bitmap)) = preview_file(&bytes, width, height) {
+        let size = if stamp.size >= 1024 * 1024 {
+            format!("{:.1} MiB", stamp.size as f64 / 1_048_576.0)
+        } else {
+            format!("{} KiB", stamp.size.div_ceil(1024))
+        };
+        file.summary = format!(
+            "{format} · {}×{} · {size}",
+            dimensions.width, dimensions.height
+        );
+        file.image = Some(Bitmap {
+            width: bitmap.width(),
+            height: bitmap.height(),
+            pixels: bitmap.into_raw(),
+        });
+    }
+    file.stamp = Some(stamp);
+    Ok(Visual::File(file))
+}
+
+#[cfg(windows)]
+pub(super) fn request_file(
+    key: &Key,
+    cached: Option<&Cached>,
+    jobs: &std::sync::mpsc::SyncSender<(Key, Option<Stamp>)>,
+) -> bool {
+    let previous = match cached {
+        Some(Cached::File(file)) if file.checked.elapsed().as_secs() < 5 => return false,
+        Some(Cached::File(file)) => file.stamp.clone(),
+        _ => None,
+    };
+    jobs.try_send((key.clone(), previous)).is_ok()
 }

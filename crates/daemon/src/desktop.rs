@@ -159,6 +159,16 @@ pub(super) fn run(
     thread::Builder::new()
         .name("history-ui-worker".into())
         .spawn(move || worker(&work_path, work, work_updates, work_preferences))?;
+    #[cfg(windows)]
+    let file_jobs = {
+        let (jobs, work) = mpsc::sync_channel(12);
+        let results = image_updates.clone();
+        let database = path.clone();
+        thread::Builder::new()
+            .name("history-file-previews".into())
+            .spawn(move || assets::file_worker(&database, work, results))?;
+        jobs
+    };
     let image_path = path.clone();
     thread::Builder::new()
         .name("history-visuals".into())
@@ -247,6 +257,8 @@ pub(super) fn run(
         registered_hotkey: hotkey_ready.then(|| hotkey.clone()),
         jobs,
         events,
+        #[cfg(windows)]
+        file_jobs,
         image_jobs,
         image_events,
         visuals,
@@ -887,6 +899,8 @@ struct Desktop {
     registered_hotkey: Option<String>,
     jobs: SyncSender<Work>,
     events: Receiver<Event>,
+    #[cfg(windows)]
+    file_jobs: SyncSender<(Key, Option<assets::Stamp>)>,
     image_jobs: SyncSender<Key>,
     image_events: Receiver<(Key, Visual)>,
     visuals: Rc<RefCell<Cache>>,
@@ -1646,35 +1660,36 @@ impl Desktop {
             }
         }
         let cache = self.visuals.borrow();
-        for pane in &self.panes {
-            for row in &pane.rows[pane.view.visible_rows(pane.rows.len())] {
-                let app = match &row.origin {
-                    ClipOrigin::App(path) => Some(Key::Application(path.clone())),
-                    _ => None,
-                };
-                for key in app.into_iter().chain(row.image_hash.map(Key::Image)) {
-                    if !self.images_pending.contains(&key)
-                        && cache.get(&key).is_none()
-                        && self.image_jobs.try_send(key.clone()).is_ok()
-                    {
-                        self.images_pending.insert(key);
-                    }
-                }
+        let mut request = |key: Key| {
+            if self.images_pending.contains(&key) {
+                return;
             }
+            let queued = match &key {
+                #[cfg(windows)]
+                Key::File { .. } => assets::request_file(&key, cache.get(&key), &self.file_jobs),
+                _ => cache.get(&key).is_none() && self.image_jobs.try_send(key.clone()).is_ok(),
+            };
+            if queued {
+                self.images_pending.insert(key);
+            }
+        };
+        for pane in &self.panes {
             let detail = pane
                 .view
                 .selection()
                 .and_then(|index| pane.rows.get(index))
-                .and_then(|row| row.image_hash)
                 .filter(|_| pane.view.has_detail())
-                .map(Key::Detail);
+                .and_then(|row| Key::preview(row, true));
             pane.view.detail(detail.as_ref());
             if let Some(key) = detail {
-                if !self.images_pending.contains(&key)
-                    && cache.get(&key).is_none()
-                    && self.image_jobs.try_send(key.clone()).is_ok()
-                {
-                    self.images_pending.insert(key);
+                request(key);
+            }
+            for row in &pane.rows[pane.view.visible_rows(pane.rows.len())] {
+                if let ClipOrigin::App(path) = &row.origin {
+                    request(Key::Application(path.clone()));
+                }
+                if let Some(key) = Key::preview(row, false) {
+                    request(key);
                 }
             }
         }
@@ -1952,7 +1967,7 @@ fn copy_previews(entries: &[HistoryEntry], pane: usize, filter: usize) -> Vec<Hi
         .iter()
         .filter(|entry| match filter {
             1 => entry.image.is_none() && entry.file_count.is_none(),
-            2 => entry.image.is_some(),
+            2 => entry.image.is_some() || Key::preview(entry, false).is_some(),
             3 => entry.file_count.is_some(),
             4 => view::is_link(entry),
             5 => entry.favorite,

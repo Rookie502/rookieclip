@@ -49,8 +49,16 @@ impl Model for Rows {
             data.origin = name.as_str().into();
             data.origin_icon = icon.clone();
         }
-        if let Some(Cached::Image(image)) = item.image.as_ref().and_then(|key| cache.get(key)) {
-            data.thumbnail = image.clone();
+        match item.image.as_ref().and_then(|key| cache.get(key)) {
+            Some(Cached::Image(image)) => data.thumbnail = image.clone(),
+            #[cfg(windows)]
+            Some(Cached::File(file)) => {
+                data.thumbnail = file.image.clone().unwrap_or_default();
+                data.summary = file.summary.as_str().into();
+                data.unavailable = file.unavailable;
+                data.detail = format!("{}\n\n{}", data.title, file.summary).into();
+            }
+            _ => {}
         }
         data.time = relative_time(item.created_at).into();
         Some(data)
@@ -286,6 +294,8 @@ impl View {
         let cache = self.rows.cache.borrow();
         let image = match key.and_then(|key| cache.get(key)) {
             Some(Cached::Image(image)) => image.clone(),
+            #[cfg(windows)]
+            Some(Cached::File(file)) => file.image.clone().unwrap_or_default(),
             _ => slint::Image::default(),
         };
         if self.ui().get_detail_image() != image {
@@ -428,7 +438,7 @@ fn make_row(entry: &HistoryEntry) -> Row {
             ClipOrigin::App(path) => Some(Key::Application(path.clone())),
             _ => None,
         },
-        image: entry.image_hash.map(Key::Image),
+        image: Key::preview(entry, false),
         created_at: entry.created_at,
     }
 }

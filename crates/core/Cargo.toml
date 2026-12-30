@@ -38,6 +38,7 @@ tracing = { workspace = true }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "gif", "webp"] }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

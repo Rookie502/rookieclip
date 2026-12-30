@@ -142,7 +142,7 @@ component ClipItem inherits Rectangle {
             }
         }
         if root.compact && root.item.thumbnail.width > 0 : Rectangle {
-            width: 84px * Theme.scale;
+            width: (root.item.kind == "文件" && root.width < 340px * Theme.scale ? 56px : 84px) * Theme.scale;
             border-radius: Theme.radius;
             background: Theme.rail;
             clip: true;

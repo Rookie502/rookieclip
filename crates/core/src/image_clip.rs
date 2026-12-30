@@ -182,6 +182,39 @@ fn check_dimensions(width: u32, height: u32) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+pub fn preview_file(
+    data: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<(&'static str, ImageDimensions, RgbaImage)> {
+    if data.len() > MAX_IMAGE_BYTES {
+        return Err(invalid_image("file preview exceeds 20 MiB"));
+    }
+    let mut reader = ImageReader::new(Cursor::new(data)).with_guessed_format()?;
+    let format = match reader.format() {
+        Some(ImageFormat::Png) => "PNG",
+        Some(ImageFormat::Jpeg) => "JPG",
+        Some(ImageFormat::Bmp) => "BMP",
+        Some(ImageFormat::Gif) => "GIF",
+        Some(ImageFormat::WebP) => "WebP",
+        _ => return Err(invalid_image("unsupported file preview")),
+    };
+    reader.limits(limits());
+    let decoder = reader.into_decoder().map_err(io::Error::other)?;
+    let (w, h) = decoder.dimensions();
+    check_dimensions(w, h)?;
+    let image = DynamicImage::from_decoder(decoder).map_err(io::Error::other)?;
+    Ok((
+        format,
+        ImageDimensions {
+            width: w,
+            height: h,
+        },
+        image.thumbnail(width, height).into_rgba8(),
+    ))
+}
+
 fn decode_png(data: &[u8]) -> Result<RgbaImage> {
     if data.len() > MAX_IMAGE_BYTES {
         return Err(invalid_image("clipboard PNG exceeds 20 MiB"));

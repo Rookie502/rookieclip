@@ -1,0 +1,55 @@
+name: Windows file preview trial
+on:
+  push:
+    branches: [codex/windows-file-preview]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Build Windows x64 release
+        run: cargo build --locked --release -p rookieclip-daemon
+      - name: Package portable application
+        shell: pwsh
+        run: ./scripts/package-windows.ps1 -Executable target/release/rookieclip-daemon.exe -OutputDirectory target/dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-preview
+          path: target/dist/
+          if-no-files-found: error
+          retention-days: 3
+  tests:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy,rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo fmt --all -- --check
+      - name: Build standalone Windows test executable
+        shell: pwsh
+        run: |
+          $build = cargo test --locked -p rookieclip-core --lib --no-run --message-format=json-render-diagnostics
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $exe = $build | ConvertFrom-Json | Where-Object { $_.executable -and $_.profile.test }
+          Copy-Item -LiteralPath $exe.executable -Destination target/core-tests.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-core-tests
+          path: target/core-tests.exe
+          retention-days: 3
+      - run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings

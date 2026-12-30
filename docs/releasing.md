@@ -2,7 +2,17 @@
 
 适用于 Windows x64 和 Apple 芯片 Mac。使用 [Release candidate or stable](https://github.com/Rookie502/rookieclip/actions/workflows/prerelease.yml) 的 `main` 分支。默认只演练，演练不会推送提交、标签、Release 或客户端更新清单。
 
-## 选择目标
+## 仅 Windows 的正式补丁
+
+在已发布的正式版上准备下一补丁的发行说明，保留当前 Cargo 版本。1.0.0 升级到 [Windows 1.0.1](releases/v1.0.1.md) 的演练命令如下。
+
+```sh
+gh workflow run prerelease.yml --ref main -f windows_only=true -f stable_version=1.0.1 -f publish=false
+```
+
+此模式只接受紧邻当前 Latest 的下一补丁。Windows 运行器使用线上完整包和新增量还原目标文件，逐项比对后用旧更新器在隔离目录应用，核对版本、历史、设置和配对。Mac 的正式客户端也从 Latest 读取更新清单，因此发行物需携带原样复制的签名 `appcast-arm64.xml`。若预览清单和现有 Latest 不一致，演练会停止。跳过 Mac 构建与回归，清单仍指向既有 Mac 发行包。
+
+## 双平台版本选择
 
 | 要发布的版本 | main 中的 Cargo 版本 | 最高已公开版本 | stable_version 输入 | 预期标签 |
 |---|---|---|---|---|

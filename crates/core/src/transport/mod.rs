@@ -330,7 +330,7 @@ impl ClipboardReceiver {
                 .as_ref()
                 .ok_or_else(|| protocol_error("file transfers are unavailable on this listener"))?;
             check_origin(&mut session, peer)?;
-            let files = cache.receive(&mut session, limits.file_bytes)?;
+            let files = cache.receive(&mut session, limits.file_bytes, peer)?;
             accept(peer, ClipboardPayload::Files(files.drop.clone()))?;
             files.retain();
             return acknowledge(&mut session);
@@ -634,6 +634,68 @@ mod tests {
         worker.join().unwrap()
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn repeated_remote_png_preserves_history_and_paste_path() -> Result<()> {
+        use crate::storage::{ClipOrigin, History, HistoryAction};
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("rc-preview-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let database = root.join("history.sqlite3");
+        let path = root.join("收到的图片.png");
+        fs::write(&path, include_bytes!("../../../../tools/ui/thumbnail.png"))?;
+        let sender = identity()?;
+        let receiver = identity()?;
+        let sender_pin = sender.fingerprint();
+        let receiver_pin = receiver.fingerprint();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let endpoint = listener.local_addr()?;
+        let cache = FileCache::for_database(&database)?;
+        let target = database.clone();
+        let worker = thread::spawn(move || -> Result<()> {
+            let endpoint =
+                ClipboardReceiver::new(&receiver, vec![sender_pin])?.with_file_cache(cache);
+            let history = History::open(&target)?;
+            for _ in 0..3 {
+                endpoint.receive(listener.accept()?.0, |_, payload| {
+                    history.insert_content_from(
+                        &payload.into_content(),
+                        ClipOrigin::Device {
+                            node_id: "preview-peer".into(),
+                            name: "ThinkBook14".into(),
+                        },
+                    )
+                })?;
+            }
+            Ok(())
+        });
+        let payload = ClipboardPayload::Files(FileDrop::new(vec![path.clone()]).unwrap());
+        let send = || send_clipboard(endpoint, &sender, receiver_pin, &payload);
+        send()?;
+        let first = History::summaries(&database, "", 10)?.remove(0);
+        let history = History::open(&database)?;
+        history.apply_history_action(HistoryAction::ToggleFavorite(first.id))?;
+        history.apply_history_action(HistoryAction::TogglePin(first.id))?;
+        send()?;
+        let rows = History::summaries(&database, "", 10)?;
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].pinned && rows[0].favorite && rows[0].id == first.id);
+        let original = History::entry(&database, first.id)?
+            .unwrap()
+            .content
+            .files
+            .unwrap();
+        assert_eq!(fs::read(&original.paths()[0])?, fs::read(&path)?);
+        fs::write(&path, crate::image_clip::sample_image()?.png())?;
+        send()?;
+        worker.join().unwrap()?;
+        assert_eq!(History::summaries(&database, "", 10)?.len(), 2);
+        assert_ne!(fs::read(&original.paths()[0])?, fs::read(path)?);
+        drop(history);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
     #[test]
     fn authenticated_file_drop_rejects_bad_chunks_and_publishes_complete_files() -> Result<()> {
         use std::fs;
@@ -669,6 +731,7 @@ mod tests {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let endpoint = listener.local_addr()?;
         let worker_cache = cache.clone();
+        let deliveries = if cfg!(windows) { 2 } else { 1 };
         let worker = thread::spawn(move || -> Result<FileDrop> {
             let receiver = ClipboardReceiver::new(&b, vec![a_pin])?.with_file_cache(worker_cache);
             let restricted = TransferLimits {
@@ -686,15 +749,20 @@ mod tests {
                 })
                 .is_err());
             let mut received = None;
-            receiver.receive(listener.accept()?.0, |origin, payload| {
-                assert_eq!(origin, a_pin);
-                let ClipboardPayload::Files(drop) = payload else {
-                    panic!("expected file drop")
-                };
-                assert!(drop.paths()[0].join("原始内容.bin").is_file());
-                received = Some(drop);
-                Ok(())
-            })?;
+            for _ in 0..deliveries {
+                receiver.receive(listener.accept()?.0, |origin, payload| {
+                    assert_eq!(origin, a_pin);
+                    let ClipboardPayload::Files(drop) = payload else {
+                        panic!("expected file drop")
+                    };
+                    assert!(drop.paths()[0].join("原始内容.bin").is_file());
+                    if let Some(previous) = &received {
+                        assert_eq!(previous, &drop);
+                    }
+                    received = Some(drop);
+                    Ok(())
+                })?;
+            }
             Ok(received.unwrap())
         });
 
@@ -720,7 +788,9 @@ mod tests {
             bad.write_all(b"bad")?;
             bad.flush()?;
         }
-        send_clipboard(endpoint, &a, b_pin, &source)?;
+        for _ in 0..deliveries {
+            send_clipboard(endpoint, &a, b_pin, &source)?;
+        }
         let drop = worker.join().unwrap()?;
         assert!(cache.contains(&drop));
         assert!(drop.paths()[0].join("empty").is_dir());

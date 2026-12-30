@@ -575,6 +575,17 @@ impl History {
         )
     }
 
+    #[cfg(windows)]
+    pub fn preview_file_path(database: &Path, id: i64, created_at: i64) -> Result<PathBuf> {
+        let (encoded, hash): (Vec<u8>, [u8;32]) = open_reader(database)?.query_row(
+            "SELECT file_paths, hash FROM clips WHERE id = ?1 AND created_at = ?2 AND file_count = 1",
+            params![id, created_at], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let files = decode_file_drop(&encoded)
+            .filter(|files| files.paths().len() == 1 && files.hash() == hash)
+            .ok_or_else(|| io::Error::other("invalid file preview path"))?;
+        Ok(files.paths()[0].clone())
+    }
+
     pub fn thumbnail(
         path: &Path,
         hash: [u8; 32],
@@ -1003,7 +1014,9 @@ fn read_entries(
         (true, Projection::Preview) => "CASE WHEN clips.html IS NOT NULL THEN '' END",
         _ => "NULL",
     };
-    let text = if projection == Projection::Preview {
+    let text = if cfg!(windows) && projection == Projection::Preview && version >= 7 {
+        "substr(clips.text, 1, CASE WHEN clips.file_count = 1 THEN 255 ELSE 200 END)"
+    } else if projection == Projection::Preview {
         "substr(clips.text, 1, 200)"
     } else {
         "clips.text"
@@ -1530,6 +1543,39 @@ mod tests {
             assert!(History::recent_entries(path, 10)?.is_empty());
             assert!(!blob.exists());
             fs::remove_dir(cache)?;
+            Ok(())
+        })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn previewing_a_received_png_preserves_its_file_writeback() -> Result<()> {
+        with_history_path(|path| {
+            let image = crate::image_clip::sample_image()?;
+            let file = path.with_file_name("预览.PNG");
+            fs::write(&file, image.png())?;
+            let files = crate::file_drop::FileDrop::new(vec![file.clone()]).unwrap();
+            let history = History::open(path)?;
+            history.insert_content_from(
+                &ClipboardContent::file_drop(files.clone()),
+                ClipOrigin::Remote,
+            )?;
+            let row = History::summaries(path, "", 10)?.pop().unwrap();
+            assert_eq!(row.file_count, Some(1));
+            assert!(row.image_hash.is_none());
+            let source = History::preview_file_path(path, row.id, row.created_at)?;
+            assert_eq!(source, file);
+            let (format, size, preview) =
+                crate::image_clip::preview_file(&fs::read(source)?, 1, 1)?;
+            assert_eq!(format, "PNG");
+            assert_eq!(size, image.dimensions());
+            assert_eq!(preview.as_raw(), &[21, 89, 123, 170]);
+            assert_eq!(
+                History::entry(path, row.id)?.unwrap().content.files,
+                Some(files)
+            );
+            assert!(History::preview_file_path(path, row.id, row.created_at + 1).is_err());
+            assert!(crate::image_clip::preview_file(b"damaged", 1, 1).is_err());
             Ok(())
         })
     }

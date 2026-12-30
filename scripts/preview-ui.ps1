@@ -9,7 +9,7 @@ param(
     [string] $Platform = 'Windows',
     [ValidatePattern('^[0-9]{3,4}x[0-9]{3,4}$')]
     [string] $Size,
-    [ValidateSet('mixed','empty','many','missing','offline','near-limit','unlimited','long','identity-authorization')]
+    [ValidateSet('mixed','empty','many','missing','offline','near-limit','unlimited','long','image-file','identity-authorization')]
     [string] $Scenario = 'mixed',
     [string] $Viewer,
     [switch] $Live,
@@ -56,6 +56,11 @@ $clips = @(
     (Clip '链接' '开发文档 · Slint Docs' 'https://docs.slint.dev/' 'Firefox' '12 分钟前')
 )
 if ($Scenario -ne 'missing') { $clips[2].summary = '4.9 MiB · 1 个文件' }
+if ($Scenario -eq 'image-file') {
+    $clips[0] = Clip '文件' '7059765037776988aab35bccefab98d4.png' 'PNG · 1920×1080 · 1.2 MiB' 'ThinkBook14' '刚刚'
+    $clips[1] = Clip '文件' '产品设计评审与交互流程验收截图（第二次修改）.jpg' 'JPG · 1440×900 · 325 KiB' '本机' '1 分钟前'
+    $clips[2] = Clip '文件' '已清理的截图.png' '文件已移动或缓存已清理' 'ThinkBook14' '2 分钟前' $true
+}
 if ($Scenario -eq 'empty') { $clips = @() }
 if ($Scenario -eq 'many') {
     $clips += @(1..1200 | ForEach-Object { Clip '文本' "历史记录 $_ · Clipboard history" '用于检查滚动和截断的混合语言记录。' '台式机' '1 天前' })

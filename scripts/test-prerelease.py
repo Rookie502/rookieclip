@@ -32,6 +32,14 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release.next_version(current, previous, target)
 
+    def test_windows_patch_requires_next_stable_version(self):
+        self.assertEqual(release.next_version("1.0.0", "1.0.0", "1.0.1", True), "1.0.1")
+        for target in ("", "1.0.0", "1.0.2", "1.1.0", "1.0.1-rc.1"):
+            with self.assertRaises(ValueError):
+                release.next_version("1.0.0", "1.0.0", target, True)
+        with self.assertRaises(ValueError):
+            release.next_version("1.0.0", "1.0.0", "1.0.1")
+
     def test_reproducible_candidate(self):
         source = release.run("git", "rev-parse", "HEAD")
         current = release.tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"]

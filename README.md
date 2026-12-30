@@ -17,7 +17,7 @@ RookieClip 是一款面向 Windows 与 macOS 的本地优先剪贴板工具。�
 | Windows x64 | `RookieClip.Program-win-preview-Setup.exe` | 运行安装器，启动后在系统托盘找到 RookieClip |
 | macOS 13 及以上，Apple 芯片 | 文件名以 `macos-arm64.dmg` 结尾的磁盘映像 | 将 `RookieClip.app` 拖入「应用程序」或 `~/Applications` 后打开 |
 
-Windows 安装器沿用 `win-preview` 文件名，请以发行页的版本标记为准。Mac 版仅支持 Apple 芯片。
+Windows 安装器沿用 `win-preview` 文件名，请以发行页的版本标记为准。Mac 版仅支持 Apple 芯片。若最新版本只更新 Windows，请从 [Mac 1.0.0 发行页](https://github.com/Rookie502/rookieclip/releases/tag/v1.0.0) 获取 DMG。
 
 如需便携版，下载以 `windows-x64.zip` 或 `macos-arm64.zip` 结尾的文件。Windows 解压后运行 `RookieClip.exe`。Mac 在解压目录打开终端，运行 `./rookieclip-daemon --ui`。便携版也会把历史保存在当前用户的数据目录。
 
@@ -47,6 +47,12 @@ RookieClip 由个人维护，目前未购买 Apple 开发者计划会员资格�
 在「设置 → 常规」开启「单击条目后自动粘贴」，即可用鼠标把条目粘贴到打开面板前的窗口。
 
 点击面板右上角的齿轮进入设置。「常规」可调整快捷键、主题、界面缩放、登录启动和图标单击动作。关闭窗口后，RookieClip 会继续在后台运行。要完全退出，请右键点击托盘或菜单栏图标，选择「退出」。
+
+### Windows 图片文件预览
+
+从 1.0.1 起，单独复制或接收一张 PNG、JPEG、BMP、WebP 或 GIF 时，快捷面板会显示缩略图，宽屏历史窗口可查看大图。GIF 显示首帧。「图片」和「文件」都可找到这些条目，按 Enter 仍按文件粘贴。预览仅自动读取本机固定磁盘上的普通文件，大小上限为 20 MiB，像素总数上限约 1678 万。
+
+同一设备重复发送相同文件时，Windows 会校验已有缓存并刷新历史记录，保留置顶和收藏。内容不同的同名文件会分别保存。
 
 ## 跨设备同步
 

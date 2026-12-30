@@ -210,7 +210,12 @@ impl FileCache {
         })
     }
 
-    pub(super) fn receive(&self, session: &mut Session, limit: u64) -> Result<ReceivedDrop> {
+    pub(super) fn receive(
+        &self,
+        session: &mut Session,
+        limit: u64,
+        peer: super::Fingerprint,
+    ) -> Result<ReceivedDrop> {
         session.set_deadline(CHUNK_TIMEOUT);
         let mut len = [0; 4];
         session.read_exact(&mut len)?;
@@ -226,10 +231,11 @@ impl FileCache {
             return Err(protocol_error("文件批次超过接收端设置的同步上限"));
         }
         self.check_capacity(total)?;
-        let mut stage = Stage::new(&self.root)?;
+        let stage = Stage::new(&self.root)?;
         session.write_all(&ACCEPTED)?;
         session.flush()?;
 
+        let mut digests = Vec::with_capacity(entries.len());
         let mut buffer = vec![0; CHUNK_SIZE];
         for entry in &entries {
             let path = entry
@@ -237,21 +243,59 @@ impl FileCache {
                 .iter()
                 .fold(stage.path.clone(), |base, name| base.join(name));
             if let Some(size) = entry.size {
-                receive_file(session, &path, entry, size, &mut buffer)?;
+                let digest = receive_file(session, &path, entry, size, &mut buffer)?;
+                if cfg!(windows) {
+                    digests.push(digest);
+                }
             } else {
                 fs::create_dir(path)?;
             }
         }
-        fs::rename(&stage.path, &stage.final_path)?;
-        stage.path = std::mem::take(&mut stage.final_path);
+        self.publish(stage, peer, entries, digests)
+    }
+
+    fn publish(
+        &self,
+        mut stage: Stage,
+        peer: super::Fingerprint,
+        entries: Vec<Entry>,
+        digests: Vec<[u8; 32]>,
+    ) -> Result<ReceivedDrop> {
+        // The history key includes the absolute paths. Give repeat deliveries
+        // stable paths without ever overwriting a previously published file.
+        let mut reuse = None;
+        if cfg!(windows) {
+            let mut identity = Sha256::new();
+            identity.update(peer);
+            for entry in &entries {
+                identity.update(serde_json::to_vec(&(&entry.relative, entry.size))?);
+            }
+            for digest in &digests {
+                identity.update(digest);
+            }
+            let id = format!("{:x}", identity.finalize());
+            let cached = self.root.join(&id[..32]);
+            if !cached.try_exists()? {
+                stage.final_path = cached;
+            } else if matches_cached_batch(&cached, &entries, &digests).unwrap_or(false) {
+                reuse = Some(cached);
+            }
+        }
+        let (directory, owned) = if let Some(cached) = reuse {
+            (cached, None)
+        } else {
+            fs::rename(&stage.path, &stage.final_path)?;
+            stage.path = std::mem::take(&mut stage.final_path);
+            (stage.path.clone(), Some(stage))
+        };
         let paths = entries
             .into_iter()
             .filter(|entry| entry.relative.len() == 1)
-            .map(|entry| stage.path.join(&entry.relative[0]))
+            .map(|entry| directory.join(&entry.relative[0]))
             .collect();
         let drop =
             FileDrop::new(paths).ok_or_else(|| protocol_error("invalid published file paths"))?;
-        Ok(ReceivedDrop { drop, stage })
+        Ok(ReceivedDrop { drop, stage: owned })
     }
 
     fn check_capacity(&self, bytes: u64) -> Result<()> {
@@ -342,12 +386,14 @@ impl Drop for Stage {
 
 pub(super) struct ReceivedDrop {
     pub(super) drop: FileDrop,
-    stage: Stage,
+    stage: Option<Stage>,
 }
 
 impl ReceivedDrop {
     pub(super) fn retain(mut self) {
-        self.stage.retained = true;
+        if let Some(stage) = &mut self.stage {
+            stage.retained = true;
+        }
     }
 }
 
@@ -357,7 +403,7 @@ fn receive_file(
     entry: &Entry,
     size: u64,
     buffer: &mut [u8],
-) -> Result<()> {
+) -> Result<[u8; 32]> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
     let mut whole = Sha256::new();
     let mut expected = [0; 32];
@@ -387,7 +433,39 @@ fn receive_file(
         file.set_modified(modified)?;
     }
     file.sync_all()?;
-    Ok(())
+    Ok(expected)
+}
+
+fn matches_cached_batch(root: &Path, entries: &[Entry], digests: &[[u8; 32]]) -> Result<bool> {
+    // Reject extra files, symlinks and junctions before inspecting individual paths.
+    let mut remaining = entries.len() + 1;
+    let mut budget = MAX_TRANSFER_BYTES;
+    count_usage(root, &mut budget, &mut remaining, 0)?;
+    if remaining != 0 {
+        return Ok(false);
+    }
+    let mut expected = digests.iter();
+    for entry in entries {
+        let path = entry
+            .relative
+            .iter()
+            .fold(root.to_owned(), |base, name| base.join(name));
+        let meta = fs::symlink_metadata(&path)?;
+        reject_reparse(&meta)?;
+        if let Some(size) = entry.size {
+            if !meta.is_file() || meta.len() != size {
+                return Ok(false);
+            }
+            let mut digest = Sha256::new();
+            std::io::copy(&mut File::open(path)?.take(size + 1), &mut digest)?;
+            if expected.next() != Some(&<[u8; 32]>::from(digest.finalize())) {
+                return Ok(false);
+            }
+        } else if !meta.is_dir() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn reject_reparse(metadata: &Metadata) -> Result<()> {
@@ -519,6 +597,37 @@ mod tests {
             size: Some(size),
             modified_ms: None,
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cached_files_require_matching_sender_name_and_contents() -> Result<()> {
+        let temp = Stage::new(&std::env::temp_dir())?;
+        let cache = FileCache {
+            root: temp.path.clone(),
+        };
+        let receive = |peer, name: &str, data: &[u8]| -> Result<PathBuf> {
+            let stage = Stage::new(&cache.root)?;
+            fs::write(stage.path.join(name), data)?;
+            let batch = cache.publish(
+                stage,
+                [peer; 32],
+                vec![file(&[name], data.len() as u64)],
+                vec![Sha256::digest(data).into()],
+            )?;
+            let path = batch.drop.paths()[0].clone();
+            batch.retain();
+            Ok(path)
+        };
+        let first = receive(1, "test.png", b"abc")?;
+        assert_eq!(first, receive(1, "test.png", b"abc")?);
+        assert_ne!(first, receive(1, "test.png", b"def")?);
+        assert_ne!(first, receive(2, "test.png", b"abc")?);
+        assert_ne!(first, receive(1, "new.png", b"abc")?);
+        fs::write(&first, b"xyz")?;
+        assert_ne!(first, receive(1, "test.png", b"abc")?);
+        assert_eq!(fs::read(first)?, b"xyz");
+        Ok(())
     }
 
     #[test]

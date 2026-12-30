@@ -4,6 +4,10 @@ export global PreviewClips {
     public function show(clips: [ClipRow]) {
         HistoryUi.rows = clips;
         HistoryUi.selection = clips.length > 0 ? 0 : -1;
+        if (clips.length > 0 && clips[0].kind == "文件") {
+            HistoryUi.rows[0].thumbnail = @image-url("thumbnail.png");
+            HistoryUi.detail-image = @image-url("thumbnail.png");
+        }
         if (clips.length > 1) {
             HistoryUi.rows[1].thumbnail = @image-url("thumbnail.png");
         }

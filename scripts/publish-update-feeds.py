@@ -84,6 +84,17 @@ def validate_windows(assets, tag):
     require(len(full) == 1, "Missing or ambiguous target full package")
 
 
+def verify_preserved_feed(assets, feeds, tag):
+    data = (assets / "appcast-arm64.xml").read_bytes()
+    item = parse_feed(data)
+    previous = item.findtext(f"{{{NS}}}shortVersionString")
+    require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", previous or "")
+            and "-" not in tag and tuple(map(int, previous.split("."))) < tuple(map(int, tag[1:].split("."))),
+            "Expected an earlier stable Mac version")
+    require(data == (feeds / "appcast-arm64.xml").read_bytes(), "Mac feed must remain byte-identical")
+    print(f"Verified Windows-only {tag}, preserving signed macOS {previous} feed")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("release", type=Path)
@@ -98,6 +109,9 @@ def main():
     stable = "-" not in tag
     require(stable != release["prerelease"], "Release type disagrees with version")
     validate_windows(args.assets, tag)
+    if stable and not any(args.assets.glob("*.app.zip")):
+        verify_preserved_feed(args.assets, args.feeds, tag)
+        return
     build, data = validate_mac(args.assets, args.repository, tag, "arm64", stable)
     path = args.feeds / "appcast-arm64.xml"
     if path.exists():

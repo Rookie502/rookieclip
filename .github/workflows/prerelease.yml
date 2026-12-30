@@ -6,15 +6,20 @@ on:
   workflow_dispatch:
     inputs:
       stable_version:
-        description: "Leave blank for preview. To graduate a published RC, enter its stable version (e.g. 1.0.0)"
+        description: "Leave blank for preview. Enter the stable target version for an RC or Windows patch"
         type: string
         default: ''
+      windows_only:
+        description: Windows stable patch only, keep the existing signed Mac feed
+        type: boolean
+        default: false
       publish:
         description: Publish to GitHub and update client feeds (off = rehearsal only)
         type: boolean
         default: false
 
 env:
+  WINDOWS_ONLY: ${{ inputs.windows_only }}
   STABLE_VERSION: ${{ inputs.stable_version }}
 
 permissions:
@@ -29,6 +34,7 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     outputs:
+      baseline_sha256: ${{ steps.plan.outputs.baseline_sha256 }}
       commit: ${{ steps.plan.outputs.commit }}
       version: ${{ steps.plan.outputs.version }}
       previous: ${{ steps.plan.outputs.previous }}
@@ -58,13 +64,15 @@ jobs:
       version: ${{ needs.plan.outputs.version }}
       previous: ${{ needs.plan.outputs.previous }}
       windows_installer: true
-      macos_updates: true
+      baseline_sha256: ${{ needs.plan.outputs.baseline_sha256 }}
+      windows_only: ${{ inputs.windows_only || false }}
+      macos_updates: ${{ !inputs.windows_only }}
     secrets:
       ROOKIECLIP_MACOS_UPDATE_SEED: ${{ secrets.ROOKIECLIP_MACOS_UPDATE_SEED }}
 
   regression:
     needs: plan
-    if: needs.plan.outputs.reuse == ''
+    if: needs.plan.outputs.reuse == '' && !inputs.windows_only
     uses: ./.github/workflows/macos-regression.yml
     with:
       candidate: ${{ needs.plan.outputs.commit }}
@@ -73,6 +81,9 @@ jobs:
 
   assemble:
     needs: [plan, build, regression]
+    if: >-
+      always() && !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' &&
+      (needs.regression.result == 'success' || (inputs.windows_only && needs.regression.result == 'skipped'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

@@ -15,6 +15,11 @@ on:
       previous:
         required: true
         type: string
+      baseline_sha256:
+        type: string
+      windows_only:
+        type: boolean
+        default: false
       windows_installer:
         required: true
         type: boolean
@@ -36,6 +41,7 @@ on:
         default: false
 
 env:
+  WINDOWS_ONLY: ${{ inputs.windows_only || false }}
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
@@ -122,6 +128,9 @@ jobs:
     name: build (windows x64)
     runs-on: windows-latest
     needs: [lint-and-test, rustfmt, portability]
+    if: >-
+      always() && !cancelled() && needs.lint-and-test.result == 'success' && needs.rustfmt.result == 'success' &&
+      (needs.portability.result == 'success' || (inputs.windows_only && needs.portability.result == 'skipped'))
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -197,6 +206,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not install Velopack.' }
           ./scripts/package-update-windows.ps1 -PortableArchive $env:PORTABLE_ARCHIVE -OutputDirectory target/updates -Vpk (Join-Path $tools 'vpk.exe') -FetchPrevious
 
+      - name: Verify Windows patch against the published full package
+        if: inputs.windows_only
+        env:
+          BASELINE_SHA256: ${{ inputs.baseline_sha256 }}
+          PREVIOUS: ${{ inputs.previous }}
+          VERSION: ${{ inputs.version }}
+        run: python -B scripts/check-windows-patch.py
+
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
@@ -222,6 +239,7 @@ jobs:
           if-no-files-found: error
 
   portability:
+    if: ${{ !inputs.windows_only }}
     name: core portability (linux)
     runs-on: ubuntu-latest
     steps:
@@ -255,6 +273,7 @@ jobs:
         run: python3 -B scripts/test-update-versions.py
 
   build-macos:
+    if: ${{ !inputs.windows_only }}
     name: build and package (macOS arm64)
     runs-on: macos-26
     needs: [rustfmt]

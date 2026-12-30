@@ -51,7 +51,15 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def next_version(current, previous, stable_version=""):
+def next_version(current, previous, stable_version="", windows_only=False):
+    if windows_only:
+        mac.sparkle_version(current)
+        base, patch = current.rsplit(".", 1)
+        require(current == previous and "-" not in current
+                and stable_version == f"{base}.{int(patch) + 1}",
+                "Windows patch must immediately follow the published stable version")
+        mac.sparkle_version(stable_version)
+        return stable_version
     if stable_version:
         mac.sparkle_version(stable_version)
         require("-" not in stable_version and current == previous
@@ -98,13 +106,13 @@ def baseline(releases):
     return previous, checksum[7:]
 
 
-def candidate(source, version, previous):
+def candidate(source, version, previous, windows_only=False):
     """Reproduce the same Git object on every runner, without changing any remote ref."""
     tag = "v" + version
     manifest = Path("Cargo.toml")
     current = tomllib.loads(manifest.read_text())["workspace"]["package"]["version"]
     stable = "-" not in version
-    require(next_version(current, previous, version if stable else "") == version, "Version plan changed")
+    require(next_version(current, previous, version if stable else "", windows_only) == version, "Version plan changed")
     changes = {}
     if current != version:
         for file, count in (("Cargo.toml", 1), ("Cargo.lock", 2)):
@@ -151,12 +159,20 @@ def plan():
     releases = [r for page in pages for r in page]
     previous, sha = baseline(releases)
     current = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
-    version = next_version(current, previous, os.getenv("STABLE_VERSION", ""))
+    windows_only = os.getenv("WINDOWS_ONLY") == "true"
+    version = next_version(current, previous, os.getenv("STABLE_VERSION", ""), windows_only)
+    preserved = None
+    if windows_only:
+        latest = api("releases/latest")
+        require(latest["tag_name"] == "v" + previous, "Windows baseline must be Latest")
+        preserved = next((a["digest"] for a in latest["assets"] if a["name"] == "appcast-arm64.xml"), None)
+        require(preserved and re.fullmatch("sha256:[a-f0-9]{64}", preserved), "Missing stable Mac feed digest")
     tag = "v" + version
     require(not any(r["tag_name"] == tag for r in releases), "Release or draft already exists")
     require(not run("git", "ls-remote", "origin", f"refs/tags/{tag}"), "Tag already exists")
-    return dict(repository=REPO, source=source, commit=candidate(source, version, previous),
-                previous=previous, baseline_sha256=sha, tag=tag, build=mac.sparkle_version(version),
+    return dict(repository=REPO, source=source, commit=candidate(source, version, previous, windows_only),
+                preserved_mac_feed=preserved,
+                previous=previous, baseline_sha256=sha, tag=tag, build="preserved" if windows_only else mac.sparkle_version(version),
                 key=feeds.PUBLIC_KEY, profile="release", channel="win-preview")
 
 
@@ -164,7 +180,7 @@ def checkout(previous, version, expected):
     require(os.getenv("GITHUB_ACTIONS") == "true", "CI only")
     source = os.environ["GITHUB_SHA"]
     require(run("git", "rev-parse", "HEAD") == source, "Checkout mismatch")
-    require(candidate(source, version, previous) == expected, "Candidate SHA mismatch")
+    require(candidate(source, version, previous, os.getenv("WINDOWS_ONLY") == "true") == expected, "Candidate SHA mismatch")
     run("git", "switch", "--detach", expected)
     require(run("git", "rev-parse", "HEAD") == expected, "Wrong build source")
 
@@ -218,6 +234,10 @@ def layout(root, data, flat=False):
     group = "windows-x64-installer"
     for name in windows_assets(root if flat else root / ("rookieclip-" + group), data):
         add(group, name)
+    if data["preserved_mac_feed"]:
+        name = "appcast-arm64.xml"
+        paths[name] = (root if flat else Path("feeds")) / name
+        return paths
     for arch in feeds.ARCHES:
         group = "macos-" + arch
         base = f"rookieclip-{tag}-{group}"
@@ -251,7 +271,11 @@ def validate(root, data):
         for exe in ("RookieClip.exe", "rookieclip-daemon.exe"):
             matches = [n for n in full.namelist() if n.endswith("/" + exe)]
             require(len(matches) == 1 and full.read(matches[0]) == portable.read(exe), "Windows binary mismatch")
-    for arch in feeds.ARCHES:
+    if data["preserved_mac_feed"]:
+        feed = root / "appcast-arm64.xml"
+        require("sha256:" + digest(feed) == data["preserved_mac_feed"], "Mac feed differs from Latest")
+        feeds.verify_preserved_feed(root, Path("feeds"), tag)
+    for arch in (() if data["preserved_mac_feed"] else feeds.ARCHES):
         build, _ = feeds.validate_mac(root, data["repository"], tag, arch, "-" not in tag)
         require(str(build) == data["build"], "Unexpected Sparkle build")
         old_feed = feeds.parse_feed((Path("feeds") / f"appcast-{arch}.xml").read_bytes())
@@ -331,7 +355,7 @@ def main(action):
     data = plan()
     if action == "plan":
         print(json.dumps(data, indent=2))
-        output(name=artifact_name(data), commit=data["commit"], tag=data["tag"],
+        output(baseline_sha256=data["baseline_sha256"], name=artifact_name(data), commit=data["commit"], tag=data["tag"],
                version=data["tag"][1:], previous=data["previous"], reuse=reuse(data))
         return
     require(artifact_name(data) == os.environ["ARTIFACT_NAME"], "Release inputs changed")

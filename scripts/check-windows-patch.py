@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import tempfile
 import zipfile
+from contextlib import closing
 
 import prerelease as release
 
@@ -45,17 +46,16 @@ def exercise(work, previous, version):
     subprocess.run([exe, "--sync"], cwd=work, env=env, timeout=20, stdin=subprocess.DEVNULL)
     release.require(database.is_file(), "Baseline did not initialize its history")
     marker = "RookieClip upgrade fixture"
-    with sqlite3.connect(database) as db:
+    with closing(sqlite3.connect(database)) as db, db:
         db.execute("INSERT INTO clips(text,hash,size,pinned,favorite) VALUES (?,?,?,1,1)",
                    (marker, hashlib.sha256(marker.encode()).digest(), len(marker)))
         db.execute("INSERT OR REPLACE INTO preferences VALUES(1,?)",
                    (json.dumps(dict(private_mode=True, ui_scale_percent=110)),))
         db.execute("INSERT INTO paired_peers VALUES('fixture',randomblob(32))")
-    db.close()
 
     def snapshot():
         release.require(json.loads(cli("--history")) == marker, "History unreadable")
-        with sqlite3.connect(database) as db:
+        with closing(sqlite3.connect(database)) as db:
             release.require(db.execute("PRAGMA integrity_check").fetchone() == ("ok",), "Invalid database")
             return [db.execute(f"SELECT * FROM {table}").fetchall()
                     for table in ("clips", "paired_peers", "preferences", "local_clipboard")]

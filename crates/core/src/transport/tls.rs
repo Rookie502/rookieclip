@@ -98,81 +98,6 @@ fn fingerprint(certificate: &CertificateDer<'_>) -> std::result::Result<Fingerpr
     Ok(Sha256::digest(parsed.subject_public_key_info().as_ref()).into())
 }
 
-#[cfg(test)]
-mod signing_tests {
-    use super::*;
-    use rustls::sign::Signer;
-    use std::net::{Ipv4Addr, TcpListener};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::thread;
-
-    #[derive(Debug)]
-    struct DelegatedKey(Arc<dyn SigningKey>, Arc<AtomicUsize>);
-
-    #[derive(Debug)]
-    struct DelegatedSigner(Box<dyn Signer>, Arc<AtomicUsize>);
-
-    impl SigningKey for DelegatedKey {
-        fn choose_scheme(&self, schemes: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
-            Some(Box::new(DelegatedSigner(
-                self.0.choose_scheme(schemes)?,
-                self.1.clone(),
-            )))
-        }
-        fn algorithm(&self) -> rustls::SignatureAlgorithm {
-            self.0.algorithm()
-        }
-        fn public_key(&self) -> Option<rustls::pki_types::SubjectPublicKeyInfoDer<'_>> {
-            self.0.public_key()
-        }
-    }
-
-    impl Signer for DelegatedSigner {
-        fn sign(&self, message: &[u8]) -> std::result::Result<Vec<u8>, Error> {
-            self.1.fetch_add(1, Ordering::Relaxed);
-            self.0.sign(message)
-        }
-        fn scheme(&self) -> SignatureScheme {
-            self.0.scheme()
-        }
-    }
-
-    #[test]
-    fn delegated_key_preserves_pairing_and_signs_both_directions() -> Result<()> {
-        let (certificate, private) = Identity::generate()?;
-        let legacy = Identity::from_der(certificate.clone(), private.clone())?;
-        let private = rustls::pki_types::PrivatePkcs8KeyDer::from(private).into();
-        let signer = provider()
-            .key_provider
-            .load_private_key(private)
-            .map_err(io::Error::other)?;
-        let calls = Arc::new(AtomicUsize::new(0));
-        let hosted =
-            Identity::with_signer(certificate, Arc::new(DelegatedKey(signer, calls.clone())))?;
-        assert_eq!(hosted.fingerprint(), legacy.fingerprint());
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        let endpoint = listener.local_addr()?;
-        let config = server_config(&hosted, Some(vec![legacy.fingerprint()]))?;
-        let worker = thread::spawn(move || -> Result<()> {
-            let mut session = server(listener.accept()?.0, config)?;
-            let mut packet = [0];
-            session.read_exact(&mut packet)?;
-            assert_eq!(packet, [42]);
-            Ok(())
-        });
-        let mut session = client(
-            TcpStream::connect(endpoint)?,
-            &hosted,
-            Some(legacy.fingerprint()),
-            Protocol::Text,
-        )?;
-        session.write_all(&[42])?;
-        worker.join().unwrap()?;
-        assert_eq!(calls.load(Ordering::Relaxed), 2);
-        Ok(())
-    }
-}
-
 /// None is used only by the one-shot PAKE endpoint. The TLS CertificateVerify
 /// signature is verified in both modes, and PAKE authenticates the pair session.
 #[derive(Debug)]
@@ -486,5 +411,80 @@ impl Write for DeadlineSocket {
 
     fn flush(&mut self) -> io::Result<()> {
         self.stream.flush()
+    }
+}
+
+#[cfg(test)]
+mod signing_tests {
+    use super::*;
+    use rustls::sign::Signer;
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+
+    #[derive(Debug)]
+    struct DelegatedKey(Arc<dyn SigningKey>, Arc<AtomicUsize>);
+
+    #[derive(Debug)]
+    struct DelegatedSigner(Box<dyn Signer>, Arc<AtomicUsize>);
+
+    impl SigningKey for DelegatedKey {
+        fn choose_scheme(&self, schemes: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+            Some(Box::new(DelegatedSigner(
+                self.0.choose_scheme(schemes)?,
+                self.1.clone(),
+            )))
+        }
+        fn algorithm(&self) -> rustls::SignatureAlgorithm {
+            self.0.algorithm()
+        }
+        fn public_key(&self) -> Option<rustls::pki_types::SubjectPublicKeyInfoDer<'_>> {
+            self.0.public_key()
+        }
+    }
+
+    impl Signer for DelegatedSigner {
+        fn sign(&self, message: &[u8]) -> std::result::Result<Vec<u8>, Error> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.sign(message)
+        }
+        fn scheme(&self) -> SignatureScheme {
+            self.0.scheme()
+        }
+    }
+
+    #[test]
+    fn delegated_key_preserves_pairing_and_signs_both_directions() -> Result<()> {
+        let (certificate, private) = Identity::generate()?;
+        let legacy = Identity::from_der(certificate.clone(), private.clone())?;
+        let private = rustls::pki_types::PrivatePkcs8KeyDer::from(private).into();
+        let signer = provider()
+            .key_provider
+            .load_private_key(private)
+            .map_err(io::Error::other)?;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let hosted =
+            Identity::with_signer(certificate, Arc::new(DelegatedKey(signer, calls.clone())))?;
+        assert_eq!(hosted.fingerprint(), legacy.fingerprint());
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let endpoint = listener.local_addr()?;
+        let config = server_config(&hosted, Some(vec![legacy.fingerprint()]))?;
+        let worker = thread::spawn(move || -> Result<()> {
+            let mut session = server(listener.accept()?.0, config)?;
+            let mut packet = [0];
+            session.read_exact(&mut packet)?;
+            assert_eq!(packet, [42]);
+            Ok(())
+        });
+        let mut session = client(
+            TcpStream::connect(endpoint)?,
+            &hosted,
+            Some(legacy.fingerprint()),
+            Protocol::Text,
+        )?;
+        session.write_all(&[42])?;
+        worker.join().unwrap()?;
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        Ok(())
     }
 }
